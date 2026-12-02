@@ -21,11 +21,11 @@ written to do: it proved the `codex-plugin` dispatch path works live
 confirmed and the detached broker actually stops — the one thing no stub can
 establish.
 
-It also surfaced **ten defects that nothing else had caught**: not 1,093 green
-bats, not a green Go suite, not nine spec-review rounds, not four cross-model
-code-review rounds, and not five CI jobs across Linux and macOS. That is the
-point worth recording. Each of these is invisible to the checks this repo
-already runs, for a specific and different reason:
+It, and the work it set in motion, surfaced **ten defects that nothing else had
+caught**: not 1,093 green bats, not a green Go suite, not nine spec-review
+rounds, not four cross-model code-review rounds, and not five CI jobs across
+Linux and macOS. That is the point worth recording. Each of these is invisible
+to the checks this repo already runs, for a specific and different reason:
 
 - Two are only reachable by **talking to a real external service**, whose
   behaviour the stub `node` does not model.
@@ -55,10 +55,17 @@ already runs, for a specific and different reason:
   later. Nothing asserts the table exists, so AC23 reaches a human reader
   only by the synthesizer's goodwill.
 
-Two of the ten were found by reviewers rather than by running anything, and
-both were found by **cross-model review of this spec**, which is the process
-working as designed and is recorded here because the alternative reading — that
-the spec was right first time — would be false.
+Their provenance is not uniform, and the split is worth stating precisely
+because it says which check each one argues for. **Eight came from the live
+smoke and the audit of spec 0054's close work that it prompted.** **One was
+found by this spec's own cross-model review** — the `## Reviewers` table
+omission above — which is the process working as designed and is recorded here
+because the alternative reading, that the spec was right first time, would be
+false. **And one was found by neither: the unimplemented quarantine became
+visible only while implementing AC3a**, when a production writer was needed for
+a field this spec had just added and no production writer existed. That last
+route is the one with no check behind it at all — it was found by doing the
+work, which is not a process anything can be expected to run twice.
 
 Two consequences make this urgent rather than tidy. **The live smoke is red
 right now**, so the next engineer to run it sees two failures that have nothing
@@ -208,16 +215,37 @@ was observed active *before* the cancel and `cancelled` *after*.
    cwd *outside* the repo still resolves its own job, which is exactly the
    scenario defect 1 hit.
 3a. **Quarantine blocks record their job-store cwd, and recovery uses it.**
-    `review_round_quarantine` writes a `cwd ` line beside the existing `root `
-    line, and `review_round_quarantine_resolve` probes with that recorded cwd
-    rather than the ambient one. A row proves recovery works when invoked from
-    an **unrelated** cwd: the block is retained while its job is active and
-    removed once that same job is terminal. **Legacy blocks:** a block with no
-    `cwd ` line is **retained with a named diagnostic**, never probed against a
-    guessed cwd and never silently dropped — a wrong guess would delete a live
-    reviewer's output path, which fails silently and then reports
-    `subagent-no-output` as the reviewer's fault. A row covers the legacy shape
-    explicitly.
+    `review_round_quarantine` takes the cwd as a **sixth positional** and writes
+    a `cwd ` line beside the existing `root ` line, and
+    `review_round_quarantine_resolve` probes with that recorded cwd rather than
+    the ambient one. A row proves recovery works when invoked from an
+    **unrelated** cwd: the block is retained while its job is active and
+    removed once that same job is terminal.
+    **The cwd is recorded CANONICALIZED**, exactly as the root already is
+    (`review-round.lib.sh:490`). The dispatcher accepts an explicit cwd, and a
+    *relative* one recorded verbatim would be re-resolved against whatever
+    directory the later sweep happens to run in — sending the probe to a
+    different job store and, by AC3a's own rule, answering `No job found` for a
+    live job. No shipped caller trips this today (all three pass three
+    arguments, so the cwd defaults to the absolute `find-root`), which makes it
+    the same latent-contract shape as defect 2 and the same reason to close it
+    now. **Row:** record a quarantine with a relative cwd and resolve it from an
+    unrelated directory.
+    **The writer REFUSES a `codex-plugin` block with no cwd**, mirroring its
+    existing refusal when the companion root is missing
+    (`review-round.lib.sh:486-489`). This is the arm that makes the legacy rule
+    below safe: without it, AC3b's production writer could emit cwd-less blocks
+    that the resolver then retains **forever**, so every unconfirmed-cancel
+    round dir would accumulate without bound — and because retention is the
+    *safe* direction, nothing would ever report it. With the refusal, only
+    genuinely pre-existing records can be legacy. **Negative:** a
+    `codex-plugin` quarantine call with five arguments fails by name.
+    **Legacy blocks:** a block with no `cwd ` line is **retained with a named
+    diagnostic**, never probed against a guessed cwd and never silently
+    dropped — a wrong guess would delete a live reviewer's output path, which
+    fails silently and then reports `subagent-no-output` as the reviewer's
+    fault. A row covers the legacy shape explicitly, and because of the refusal
+    above its fixture must be **hand-written**, not produced by the writer.
     **The diagnostic must reach the operator through the SWEEP, not only the
     resolver.** `review_round_sweep` discards resolver output and prints a
     generic retention message, so a direct resolver test can pass while an
@@ -235,36 +263,66 @@ was observed active *before* the cancel and `cancelled` *after*.
     <cwd>` in `commands/spec/review-codex.lib.sh` is the symmetric counterpart
     of `review_subagent_stop_failed`: it calls
     `review_round_quarantine "$dir" "$job_id" codex-cancel-unconfirmed
-    codex-plugin "$root"` — recording the launch `cwd` per AC3a, which is what
-    makes that field production-written rather than test-only — and only then
-    prints `failed codex-cancel-unconfirmed <job-id>` and returns non-zero. A
-    failed quarantine must not degrade to printing the outcome alone.
-    **It is the SOLE producer of that line.** The `printf` in
+    codex-plugin "$root" "$cwd"` — **all six positionals**, the last being the
+    launch cwd per AC3a, which is what makes that field production-written
+    rather than test-only — and only then prints
+    `failed codex-cancel-unconfirmed <job-id>` and returns non-zero.
+    **A failed quarantine write is its own named outcome, not a degraded
+    success.** Stating only the prohibition is what AC9a got wrong and AC9b had
+    to fix, so the consequent is specified here: on a non-zero return from
+    `review_round_quarantine` the helper emits a diagnostic naming the round
+    dir and the job id on **stderr**, prints
+    `failed codex-quarantine-failed <job-id>` on stdout — a NEW token added to
+    `REVIEW_FAILURE_REASONS`, which the quorum layer already treats as
+    non-counting — and returns non-zero. It must NOT fall through to the
+    `codex-cancel-unconfirmed` line: the two are different operator
+    situations, and only the second one means "the paths are being kept for
+    you". **Row (fault injection):** force the writer to fail, assert the
+    token, the stderr diagnostic and the non-zero return, and assert the round
+    dir is **still present** after a subsequent lease-expired sweep — because
+    the one case where losing the dir matters most is the case where recording
+    the quarantine did not work.
+    **It is the SOLE producer of the cancel-unconfirmed line.** The `printf` in
     `review_codex_job_cancel` (`review-codex.lib.sh:867`) is removed, leaving it
-    a pure predicate, and a row asserts exactly **one** production emitter of
-    the literal `failed codex-cancel-unconfirmed` across `commands/` — because
-    the defect is precisely that the outcome and the quarantine were two
-    separate things and only one of them existed. The existing rows that assert
-    the line from `review_codex_job_cancel` move to the new helper; the 22 test
-    call sites of `review_round_quarantine … codex-plugin` stay as unit coverage
-    of the writer.
-    **The dispatch path calls it, and the call is reachable.** `$cwd` already
-    reaches `_review_codex_dispatch`, but the **round dir does not reach it at
-    all**, so the round dir is threaded in — through `review_dispatch_agent` and
-    `_review_codex_dispatch` — and **all three** shipped call sites pass it:
-    `commands/spec/review.md:155` and both runbook forms at
-    `skills/review-round/SKILL.md:137` (the `cli`/`acp` call) and `:149` (the
-    `codex-plugin` call). Each already has `$ROUND_DIR` in scope — `review.md`
-    creates it at `:85` and derives `$ART` from it at `:122` — so this costs
-    them an argument, not a restructure. Updating only the command body would
-    leave the runbook teaching a form that refuses, which is how the two
-    drifted apart in spec 0054 (`review-code` looped agents with no notion of
-    mode at all). A `codex-plugin` dispatch invoked without a round dir is a **named
-    refusal**, never a silent skip of the quarantine: a silently-optional
-    parameter is exactly defect 2's shape, and the shipped three-argument call
-    form would otherwise keep this defect alive with the helper present. As in
-    AC8b(ii), the pin **runs the shipped invocation** rather than grepping for
-    the helper's name.
+    a pure predicate, and a row asserts exactly **one** production emitter
+    across `commands/`. The row counts **executable emitters** — `printf`/`echo`
+    lines — and not occurrences of the string: the literal already appears
+    **twice** today, at the `printf` (`:867`) and in a comment (`:843`), so an
+    occurrence count can never equal one, and worse, a count of one would be
+    **satisfied by the comment alone with no `printf` anywhere**. That is this
+    spec's own inert-assertion class reappearing inside a row written to prevent
+    it. **Negative:** a second `printf` of the token added anywhere under
+    `commands/` fails the row, while rewording the comment does not.
+    The existing rows that assert the line from `review_codex_job_cancel` move
+    to the new helper; the 22 test call sites of
+    `review_round_quarantine … codex-plugin` stay as unit coverage of the
+    writer, and all of them gain the sixth argument.
+    **The dispatch path calls it, and the round dir is DERIVED, not threaded.**
+    `$cwd` already reaches `_review_codex_dispatch`, but the round dir does not
+    reach it at all — and it must not arrive as a new positional.
+    `review_dispatch_agent` is
+    `<agents.toml> <agent> <artifact> [cwd] [timeout-s]`
+    (`review.lib.sh:2130-2143`) with **two optional trailing positionals**, and
+    all three shipped call sites pass **three** arguments. Inserting the round
+    dir at position 4 silently changes what every existing call means;
+    appending it at 6 forces those sites to spell out `cwd` and `timeout-s`
+    just to reach it, and leaves a sixth optional positional a caller can omit
+    with no error — which is **defect 2's shape exactly**, reintroduced by the
+    fix for defect 10.
+    So the round dir is derived as `dirname "$art"`, and the derivation is
+    **validated, not assumed**: the dispatcher asserts the result is a live
+    round dir and refuses **by name** otherwise. This is sound because the
+    artifact path is already a round-dir contract at every shipped site —
+    `commands/spec/review.md:155` passes `$ART`, built at `:122` as
+    `$ROUND_DIR/$agent.payload` from the dir created at `:85`, and both runbook
+    forms at `skills/review-round/SKILL.md:137` and `:149` pass
+    `"$ROUND_DIR/$agent.payload"` literally. No call site changes at all, so no
+    call site can get it wrong, and the runbook cannot drift from the command
+    body the way the two drifted apart in spec 0054 (`review-code` looped
+    agents with no notion of mode at all). **Negative:** a `codex-plugin`
+    dispatch whose artifact is *not* inside a round dir fails by name rather
+    than silently skipping the quarantine. As in AC8b(ii), the pin **runs the
+    shipped invocation** rather than grepping for the helper's name.
     **Row proving the consequence, end to end:** a dispatch whose job outlives
     its budget and whose cancel cannot be confirmed leaves the round dir
     quarantined, and a subsequent `review_round_sweep` — with the lease expired
@@ -405,12 +463,29 @@ was observed active *before* the cancel and `cancelled` *after*.
     result identical to the same round with a well-formed synthesis.
     **Negative:** restoring the publish-then-finalize order lets the snapshot
     advance, demonstrated by running it rather than asserted.
+    **`review-code` is out of AC9a/AC9b's reach, and the spec says so rather
+    than leaving it inferred.** Its runbook column records "Verdict written to:
+    nothing durable", so it has no `review.md` to stage, no snapshot to promote
+    and no status to advance — there is nothing for the staging gate to
+    protect. Stating it matters because AC9a/AC9b otherwise read as applying to
+    "all four review commands", which is how `review-code` came to be the one
+    command 0054 had to retrofit.
 10. **Regression floor, including shell parity.** The whole bats suite and the
     Go suite green on Linux and macOS with `go test -C tools -count=1 ./...`;
     `tasks-verify --run` clean; drift scan clean; `bin/` not committed. The 0052
     floor's assertions are intact — a row count plus the names, now **119
     identical plus one deliberately renamed** by AC9, stated that way so the
-    rename cannot be confused with an accidental edit. **And every helper this
+    rename cannot be confused with an accidental edit.
+    **That floor moves once AC3a/AC3b land, and the movement is accounted for
+    rather than absorbed.** Every existing row that calls
+    `review_round_quarantine … codex-plugin` gains a sixth argument (22 call
+    sites), the rows asserting the cancel-unconfirmed line move from
+    `review_codex_job_cancel` to the new helper, and the dispatch rows that
+    invoke the `codex-plugin` path change once the derived-round-dir refusal
+    lands. The plan **re-derives the expected name count** after those edits and
+    records the new figure, because an unexplained change in that number is
+    indistinguishable from accidental drift — which is the whole reason the
+    count is stated as "identical plus deliberately renamed" in the first place. **And every helper this
     spec adds or changes in `commands/**/*.lib.sh` has its body EXECUTED under
     both bash and zsh**, not merely sourced: `spec_new_next_id`,
     `review_codex_cancel_unconfirmed` and the changed quarantine helpers go
