@@ -1,11 +1,11 @@
 ---
 id: "0055"
-title: "What the live smoke found: a cwd-keyed job store, an archive-blind id allocator, and seven latent test and portability bugs"
+title: "What the live smoke found: a cwd-keyed job store, an archive-blind id allocator, a documented-but-unimplemented quarantine, and seven latent test and portability bugs"
 status: draft
 created: 2026-11-26
-revision: 0
+revision: 1
 authors: [claude]
-packages: ["commands/spec", "hooks", "tests/hooks", "specs/domains"]
+packages: ["commands/spec", "hooks", "tests/hooks", "specs/domains", "skills"]
 related-specs: ["0025", "0051", "0052", "0054"]
 domains: [external-tool-boundaries, spec-lifecycle, ci-and-e2e]
 ---
@@ -21,7 +21,7 @@ written to do: it proved the `codex-plugin` dispatch path works live
 confirmed and the detached broker actually stops — the one thing no stub can
 establish.
 
-It also surfaced **nine defects that nothing else had caught**: not 1,093 green
+It also surfaced **ten defects that nothing else had caught**: not 1,093 green
 bats, not a green Go suite, not nine spec-review rounds, not four cross-model
 code-review rounds, and not five CI jobs across Linux and macOS. That is the
 point worth recording. Each of these is invisible to the checks this repo
@@ -38,6 +38,14 @@ already runs, for a specific and different reason:
 - One is a **live collision hazard in `/speccraft:spec:new` itself**, created
   when spec 0025 began archiving closed specs and never noticed since, because
   allocating an id is a thing the command tells a model to do by hand.
+- One is a **documented guarantee with no implementation**: the skill states
+  that an unconfirmed Codex cancel quarantines the round dir, and every layer
+  below that sentence exists — the outcome token, the quarantine writer, the
+  resolver, the operator runbook — except the call that joins them. No test
+  catches it because **the tests supply the missing call themselves**:
+  `review_round_quarantine … codex-plugin` has 22 test call sites and zero
+  production ones, so the suite exercises a path production never takes. Found
+  while implementing AC3a, by neither a reviewer nor a job.
 - One was found by **this spec's own review round**, and is the sharpest
   argument in the list: spec 0054 added per-verdict `mode`/`model`/`vendor`
   reporting (**AC23**; AC23a is the separate `single_vendor_approval` flag), the round report emits them correctly — and the
@@ -47,7 +55,7 @@ already runs, for a specific and different reason:
   later. Nothing asserts the table exists, so AC23 reaches a human reader
   only by the synthesizer's goodwill.
 
-Two of the nine were found by reviewers rather than by running anything, and
+Two of the ten were found by reviewers rather than by running anything, and
 both were found by **cross-model review of this spec**, which is the process
 working as designed and is recorded here because the alternative reading — that
 the spec was right first time — would be false.
@@ -61,9 +69,12 @@ id by hand to avoid it.
 
 ## What
 
-Fix nine defects. Eight are small; the id allocator needs a helper, because the
-current "allocator" is an instruction in markdown telling a model to run
-`ls specs/`, and an instruction cannot be regression-tested.
+Fix ten defects. Eight are small; two are not. The id allocator needs a helper,
+because the current "allocator" is an instruction in markdown telling a model to
+run `ls specs/`, and an instruction cannot be regression-tested. And the
+unimplemented Codex quarantine needs a new production helper plus wiring through
+the round lifecycle, because the missing call sits in a dispatch path that is
+not given the round dir at all.
 
 1. **The live smoke's cwd.** `live_launch` in `tests/hooks/live-codex-smoke.bats`
    passes `$TEST_DIR` — a `mktemp` dir under `/tmp` — as the companion's
@@ -80,8 +91,9 @@ current "allocator" is an instruction in markdown telling a model to run
    it into `review_codex_task_argv` only, and then calls
    `_review_codex_poll` / `review_codex_job_result` / `review_codex_job_cancel`
    without it and never `cd`s. Any caller passing a cwd whose workspace root
-   differs from the process's gets a guaranteed timeout, an unconfirmed cancel
-   and a quarantined round. No shipped caller trips it — all three dispatch
+   differs from the process's gets a guaranteed timeout and an unconfirmed
+   cancel — and, once defect 10 is fixed, a quarantined round; today not even
+   that. No shipped caller trips it — all three dispatch
    sites pass three arguments, so the cwd defaults to `speccraft-state find-root`
    and both sides agree — but defect 1 is proof the trap can be stepped on.
 3. **A comment contradicted eight lines later.**
@@ -127,6 +139,32 @@ current "allocator" is an instruction in markdown telling a model to run
    fields and was correct; the durable artifact simply did not carry them.
    Nothing in the suite asserts `review.md`'s structure, so this stays invisible
    until a reader opens a `review.md` and wonders which model answered.
+10. **An unconfirmed Codex cancel never quarantines anything.**
+    `skills/aux-agents/SKILL.md:82-84` states as fact that a cancel that cannot
+    be confirmed "records `failed codex-cancel-unconfirmed <job-id>` and
+    quarantines the round directory, because a job that may still be running
+    needs its paths kept". Only the first half exists:
+    `review_codex_job_cancel` (`review-codex.lib.sh:867`) prints the line and
+    returns 1, and nothing quarantines. The subagent path has exactly the
+    counterpart that is missing here — `review_subagent_stop_failed`
+    (`review-round.lib.sh:1016`) records the outcome **and** calls
+    `review_round_quarantine "$dir" "$id" subagent-stop-failed subagent` — and
+    `grep -rn 'review_round_quarantine "' commands/` returns that one hit and no
+    other. `review_round_quarantine … codex-plugin` is invoked from **22 test
+    call sites** (7 in `spec-review-codex.bats`, 15 in
+    `spec-review-round-dir.bats`) and **zero** production ones, while
+    `REVIEW_QUARANTINE_OUTCOMES` (`review-round.lib.sh:448`) lists
+    `codex-cancel-unconfirmed` and `skills/review-round/SKILL.md:471-477`
+    documents how to resolve such a quarantine. The whole arm is built, tested
+    and documented for resolution, and nothing ever creates one. The
+    consequence: an unconfirmed-cancel round dir is not quarantined, so
+    `review_round_sweep` sees an ordinary lease-expired dir and reclaims it —
+    deleting the payload and the output path of a Codex turn that, by the
+    token's own definition, may still be running and writing. It is the one case
+    where the sweep's "a quarantine outranks the lease" rule can never engage.
+    This is also why the fix belongs here rather than in a later spec: AC3a adds
+    a `cwd ` field to a record that **production never writes**, so AC3a is
+    test-only until the producer exists.
 
 **Two scope notes on the job-store cwd, from the review round.** Item 2's fix
 must cover the *whole* job lifecycle, not just dispatch:
@@ -191,6 +229,59 @@ was observed active *before* the cancel and `cancelled` *after*.
     missing-cwd diagnostic naming the block, the legacy block is retained, and
     **only** the new-format block is cleared once its job is terminal.
     **Negative:** restoring the output suppression fails the row.
+3b. **An unconfirmed Codex cancel quarantines the round dir in production, by
+    one helper that cannot record the outcome without quarantining.** A new
+    `review_codex_cancel_unconfirmed <round-dir> <job-id> <companion-root>
+    <cwd>` in `commands/spec/review-codex.lib.sh` is the symmetric counterpart
+    of `review_subagent_stop_failed`: it calls
+    `review_round_quarantine "$dir" "$job_id" codex-cancel-unconfirmed
+    codex-plugin "$root"` — recording the launch `cwd` per AC3a, which is what
+    makes that field production-written rather than test-only — and only then
+    prints `failed codex-cancel-unconfirmed <job-id>` and returns non-zero. A
+    failed quarantine must not degrade to printing the outcome alone.
+    **It is the SOLE producer of that line.** The `printf` in
+    `review_codex_job_cancel` (`review-codex.lib.sh:867`) is removed, leaving it
+    a pure predicate, and a row asserts exactly **one** production emitter of
+    the literal `failed codex-cancel-unconfirmed` across `commands/` — because
+    the defect is precisely that the outcome and the quarantine were two
+    separate things and only one of them existed. The existing rows that assert
+    the line from `review_codex_job_cancel` move to the new helper; the 22 test
+    call sites of `review_round_quarantine … codex-plugin` stay as unit coverage
+    of the writer.
+    **The dispatch path calls it, and the call is reachable.** `$cwd` already
+    reaches `_review_codex_dispatch`, but the **round dir does not reach it at
+    all**, so the round dir is threaded in — through `review_dispatch_agent` and
+    `_review_codex_dispatch` — and **all three** shipped call sites pass it:
+    `commands/spec/review.md:155` and both runbook forms at
+    `skills/review-round/SKILL.md:137` (the `cli`/`acp` call) and `:149` (the
+    `codex-plugin` call). Each already has `$ROUND_DIR` in scope — `review.md`
+    creates it at `:85` and derives `$ART` from it at `:122` — so this costs
+    them an argument, not a restructure. Updating only the command body would
+    leave the runbook teaching a form that refuses, which is how the two
+    drifted apart in spec 0054 (`review-code` looped agents with no notion of
+    mode at all). A `codex-plugin` dispatch invoked without a round dir is a **named
+    refusal**, never a silent skip of the quarantine: a silently-optional
+    parameter is exactly defect 2's shape, and the shipped three-argument call
+    form would otherwise keep this defect alive with the helper present. As in
+    AC8b(ii), the pin **runs the shipped invocation** rather than grepping for
+    the helper's name.
+    **Row proving the consequence, end to end:** a dispatch whose job outlives
+    its budget and whose cancel cannot be confirmed leaves the round dir
+    quarantined, and a subsequent `review_round_sweep` — with the lease expired
+    — **reports and retains** that dir instead of reclaiming it; the payload and
+    the agent output path are still present afterwards.
+    **Negative, demonstrated by running it:** reverting the helper to a bare
+    `printf` of the outcome lets the same sweep reclaim the dir and delete the
+    payload.
+    **The false sentence becomes true rather than being deleted.**
+    `skills/aux-agents/SKILL.md:82-84` states the right guarantee; it was merely
+    unimplemented, so the prose stands unchanged in substance. A doc-assertion
+    row is warranted here on AC6's precedent, and it pins the claim to its
+    producer: the row asserts the quarantine clause is still present **and**
+    that a production call to `review_codex_cancel_unconfirmed` exists on the
+    `codex-plugin` dispatch path, so removing the call reds the doc row too and
+    the documentation cannot drift back into being aspirational.
+    **Negative:** deleting the production call fails that row.
 4. **No comment in `spec-review-payload.bats` claims an archive entry cannot red
    the corpus arm.** A grep-level row asserts the superseded sentence is absent,
    and that the surviving comment states what actually bounds the arm.
@@ -291,6 +382,29 @@ was observed active *before* the cancel and `cancelled` *after*.
     that is well-formed; the first two must not persist a `review.md` that
     claims to describe reviewers it does not name. **Negative:** removing the
     validation lets the omitted-section case through, demonstrated by running it.
+9b. **A rejected synthesis must stop the whole publish sequence, not just the
+    write.** This is the part AC9a alone gets wrong, and it is the same class of
+    defect spec 0052 already fixed once: the runbook writes `review.md`
+    **before** `review_finalize_round`, and finalize then promotes
+    `review-snapshot.md`, stamps the fingerprint, and — on a met quorum —
+    promotes `status` to `reviewed`. So a validation that merely refuses to write
+    the candidate, without halting what follows, leaves a **complete,
+    quorum-met** round able to advance the snapshot, stamp a fingerprint against
+    the **prior** `review.md`, or mark the spec `reviewed` with no valid artifact
+    for the round at all.
+    Required behaviour: the synthesis is **staged**, then validated or rendered,
+    and only then published. On failure the previous `review.md` **and**
+    `review-snapshot.md` are left **byte-identical**, no fingerprint is stamped,
+    and `status` is not promoted — while the **quorum calculation itself is
+    unchanged**, because a malformed artifact is a publishing fault and must not
+    retroactively turn an approving round into a non-approving one.
+    **Row:** start from an existing `review.md` and `review-snapshot.md`, feed a
+    complete round that **meets** approval quorum together with a malformed
+    synthesis, and assert all four: both files byte-unchanged (`cmp -s`), no
+    fingerprint stamped, `status` still unpromoted, and the recorded quorum
+    result identical to the same round with a well-formed synthesis.
+    **Negative:** restoring the publish-then-finalize order lets the snapshot
+    advance, demonstrated by running it rather than asserted.
 10. **Regression floor, including shell parity.** The whole bats suite and the
     Go suite green on Linux and macOS with `go test -C tools -count=1 ./...`;
     `tasks-verify --run` clean; drift scan clean; `bin/` not committed. The 0052
@@ -298,8 +412,9 @@ was observed active *before* the cancel and `cancelled` *after*.
     identical plus one deliberately renamed** by AC9, stated that way so the
     rename cannot be confused with an accidental edit. **And every helper this
     spec adds or changes in `commands/**/*.lib.sh` has its body EXECUTED under
-    both bash and zsh**, not merely sourced: `spec_new_next_id` and the changed
-    quarantine helpers go through `tests/hooks/spec-review-shell-parity.bats`.
+    both bash and zsh**, not merely sourced: `spec_new_next_id`,
+    `review_codex_cancel_unconfirmed` and the changed quarantine helpers go
+    through `tests/hooks/spec-review-shell-parity.bats`.
     Naming operating systems is not enough and this repo has the scar to prove
     it — zsh does not word-split an unquoted expansion, and these libs are
     sourced into the caller's shell, which on macOS is zsh. `spec_new_next_id`
