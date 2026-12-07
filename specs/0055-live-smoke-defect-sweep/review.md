@@ -1,164 +1,187 @@
-# Review — spec 0055, revision 1 (scoped `--diff` round)
+# Review — spec 0055, revision 1, round 2 (scoped `--diff`)
 
-Round date: 2026-12-02. Classification: **scoped** (section-level delta over the
-r0 reviewed image). Changed sections: frontmatter, `## Why`, `## What`,
-`## Acceptance criteria`. Payload 56,612 B per reviewer, `ok` on stdin for both.
+Round date: 2026-12-07. Classification: **scoped**, natively this time —
+`review.md` was present, so `review_classify` found its prior fingerprint
+without help. Delta: `## Why` and `## Acceptance criteria`. Payload 66,240 B
+per reviewer (up from 56,612 purely because the prior review is longer — at
+`argv` this would now refuse), `ok` on stdin for both.
 
-Subject of the round: **AC3b**, added at revision 1 for defect 10 (an
-unconfirmed Codex cancel never quarantines anything), plus the count and
-provenance edits in `## Why` / `## What`.
+Subject: the F1–F5 fixes made against round 1, concentrated in AC3a and AC3b.
 
 ## Reviewers
 
 | Agent | Verdict | Mode | Model | Vendor |
 |-------|---------|------|-------|--------|
 | codex | changes-requested | cli | inherit | openai |
-| claude-p | approve-with-comments | cli | inherit | anthropic |
+| claude-p | changes-requested | cli | inherit | anthropic |
 
-Both reference attestations validated `ok` (exact digests for
-`.speccraft/architecture.md` and `.speccraft/conventions.md`). The two response
-artifacts hash differently (`998308ee…`, `b1bd486c…`), so this is two models
-and not one counted twice.
+Both reference attestations validated `ok`. Response artifacts hash
+differently (`66c46bcc…`, `d02b870b…`), so this is two models.
+`responses_complete: true`, **`approval_quorum_met: false`** — two
+`changes-requested` verdicts, so there is no promotion question this round.
 
-**One attestation caveat, recorded rather than smoothed over.** `claude-p`'s
-`payload_sha256` is `3387756e…`, which is the digest of `spec.md` on disk, not
-of its 56,612 B payload (`6fb10005…`). Its own discussion says so. This does
-**not** invalidate the verdict — the payload-digest arm is scoped to `subagent`
-mode, and a `cli` reviewer receives bytes on stdin with no path to hash — but it
-is the second round in which a reviewer substituted a different digest under
-that key, and it means `claude-p` read `spec.md` from disk rather than only the
-frozen image handed to it. `codex`'s `payload_sha256` matched its payload
-exactly.
+**Attestation note, and an improvement worth recording.** Neither `cli`
+reviewer can hash its payload: the bytes arrive on stdin with no path. `codex`
+returned `payload_sha256: ""`; `claude-p` returned an explicit
+`"not-computable: …"` string and said it was *deliberately not* substituting
+`spec.md`'s on-disk digest — the substitution flagged in round 1. Its cited
+digest `77ec3f17…` matches the current `spec.md` exactly, so it demonstrably
+read the live file. Both are honest answers to an unanswerable question; the
+field should either be validated for `cli` or not asked of it. Tracked outside
+this spec.
 
-## Outcome
+## Outcome: F1–F5 settled, two new blockers
 
-**Not promoted to `reviewed`.** `approval_quorum_met` is `true` on the default
-quorum of 1, satisfied by `claude-p`'s `approve-with-comments` alone — but the
-two reviewers **independently** identified the same blocking contradiction in
-AC3b, and I verified it against source. Promoting on the count would plan
-6–8 tasks against an AC that cannot be implemented as written.
+Confirmed fixed by both reviewers, independently, against source:
+
+- **F1** — the sixth positional, the writer's refusal of a cwd-less
+  `codex-plugin` block, and canonicalizing the cwd as the root already is.
+  `claude-p`: "production can't write a block the resolver would treat as
+  legacy, and the legacy fixture has to be written by hand. That holds
+  together."
+- **F3** — the row now counts `printf`/`echo` emitters, not occurrences.
+- **F4** — `dirname "$art"` is sound; `claude-p` re-verified all three call
+  sites and additionally confirmed `commands/arch` and `commands/pm` have no
+  direct `review_dispatch_agent` call.
+- **F5** — the arithmetic (8 + 1 + 1) is correct.
+- **AC3a's sweep diagnostic** — `claude-p` confirmed the mixed-file row asserts
+  a real change rather than something already true: the sweep prints only a
+  generic `quarantined <outcome> <id>` line, and because
+  `_review_quarantine_field` stops at the first match, that line names only the
+  **first** block. The negative will bite.
+
+**F2 is only partly fixed, and the remaining half is blocking.**
 
 ## Findings
 
-All five were checked against the source before being recorded here. None was
-taken on the reviewer's word.
+### G1 — The fault-injection row cannot pass as written (BLOCKING, both reviewers)
 
-### F1 — AC3b's normative call cannot record the cwd it claims to record (BLOCKING, both reviewers)
+My F2 fix specified a failed quarantine write's *reporting* — a token, a stderr
+diagnostic, a non-zero return — and then asserted the round dir is "still
+present after a subsequent lease-expired sweep". Verified: it cannot be.
 
-AC3b specifies
-`review_round_quarantine "$dir" "$job_id" codex-cancel-unconfirmed codex-plugin "$root"`
-and the same paragraph says it records "the launch `cwd` per AC3a". The writer
-takes **five** positionals (`review-round.lib.sh:471`) and has no cwd slot.
+`review_round_quarantined` is exactly `[ -f "$dir/quarantine" ]`, and the
+sweep's retention branch (`review-round.lib.sh:371`) calls it. Every other
+lease-expired dir goes to `review_round_reclaim` (`:403`). **Retention is
+decided solely by the quarantine file existing**, and nothing in the sweep
+reads an outcome token. If the write failed, there is no file, and the dir is
+reclaimed.
 
-The consequence is worse than a doc slip, and `claude-p` traced it correctly:
-AC3a classifies a block with no `cwd ` line as **legacy**, which is *retained
-with a diagnostic, forever*. So AC3b implemented literally would make every
-quarantine production creates permanently unresolvable, and unconfirmed-cancel
-round dirs would accumulate without bound. The "safe" direction of AC3a's
-legacy rule is what makes this silent.
+`claude-p` named this precisely: "This is the same thing F2 fixed one level up:
+the spec says what must happen but not what makes it happen." The fix for F2
+reproduced F2's own defect one layer down.
 
-**Resolution:** the writer grows a sixth positional, AC3b's call passes `"$cwd"`,
-and — `claude-p`'s addition — AC3a states that the writer **refuses** a
-`codex-plugin` block with no cwd, mirroring its existing refusal when the root
-is missing (`review-round.lib.sh:486-489`). Then production cannot create a
-block that resolves as legacy; only genuinely pre-existing records can.
+**And the obvious mechanism does not work.** I was going to specify a
+`quarantine.pending` sentinel written before the real record. `claude-p` ruled
+it out first: "whatever made the quarantine write fail (an unwritable dir, a
+full disk) will likely make that write fail too." Any durable protection is
+another write to the same location that just failed.
 
-### F2 — The quarantine-failure branch is unspecified (BLOCKING, both reviewers)
+**Resolution — state the limit instead of inventing a mechanism.** If the
+quarantine write fails, the dir *cannot* be durably protected, and the spec
+should say so in the same voice it already uses for "no shell-reachable API can
+ask whether a subagent is alive". Drop the survival assertion; pin what is
+guaranteeable: the token, the diagnostic naming the dir and job id, the
+non-zero return, and that the round does **not** proceed to finalize as though
+nothing happened.
 
-AC3b says "a failed quarantine must not degrade to printing the outcome alone"
-and stops there — no outcome token, no return code, no statement of what the
-round records. If the helper prints nothing and returns non-zero, the round may
-record no outcome for that agent at all, losing the "may still be running"
-signal in precisely the case where it matters most. The end-to-end row covers
-only a successful write.
+### G2 — The writer can publish a partial record and report success (`codex`)
 
-This is the **same shape as AC9a → AC9b in this spec**: a prohibition stated
-without its consequent sequence. That precedent is the argument for fixing it
-now rather than discovering it in implementation.
+`review_round_quarantine` assembles into a same-dir temp and publishes with
+`mv -f`:
 
-**Resolution:** name the diagnostic, the non-counting outcome and the non-zero
-return, and add a fault-injection row that forces the writer to fail and asserts
-the round dir survives a later lease-expired sweep.
+```
+{ … } > "$tmp"
+mv -f "$tmp" "$dir/quarantine"
+```
 
-### F3 — The sole-emitter row counts a literal that already appears twice (`claude-p`)
+The group's exit status is only its **last** command's, there is no check
+before the rename, and the function returns `mv`'s status. So a failed `cat` of
+an existing record, or a short write, still reaches the rename, publishes a
+truncated record, and returns **0** — the dispatcher then reports the paths are
+protected.
 
-AC3b asserts "exactly **one** production emitter of the literal
-`failed codex-cancel-unconfirmed` across `commands/`". Verified: it appears
-**twice** — a comment at `review-codex.lib.sh:843` and the printf at `:867`. So
-the row is unsatisfiable without rewording a comment, and — the sharper half — a
-count of one would be **satisfied by the comment alone with no printf anywhere**.
-That is this spec's own inert-assertion class reappearing inside a row meant to
-prevent it.
+The hazard is already named in the file: the comment at `:510` worries that "a
+half-written quarantine record would be read as 'not quarantined' and the dir
+reclaimed under a live reviewer." The guard for it was never written.
 
-**Resolution:** count executable emitters (`printf`/`echo` lines), not string
-occurrences.
+**Resolution:** validate the assembled record before publishing — the group's
+status checked, and the temp asserted to contain the id and end with its
+expected final line — then rename. Negative: inject a failure before the rename
+and assert existing blocks stay byte-identical and the helper emits
+`codex-quarantine-failed`.
 
-### F4 — `review_dispatch_agent`'s positional hazard is unaddressed (`claude-p`)
+### G3 — The round-dir refusal is not scoped to its owning mode (`claude-p`, recorded as a convention violation)
 
-AC3b threads the round dir "through `review_dispatch_agent`" without saying
-where. The signature is
-`<agents.toml> <agent> <artifact> [cwd] [timeout-s]` (`review.lib.sh:2130-2143`),
-and all three shipped call sites pass **three** arguments. Inserting at 4
-silently changes what every existing call means; appending at 6 forces those
-sites to pass `cwd` and `timeout-s` explicitly to reach it — reintroducing
-defect 2's shape, an optional positional callers can get wrong with no error.
+AC3b says "a `codex-plugin` dispatch whose artifact is not inside a round dir
+fails by name" but never states that the check is **gated on that mode**. Put
+before `case "$mode"`, it would break every `cli`/`acp` dispatch row that
+passes a `mktemp` artifact — which is most of them.
 
-**Resolution:** derive the round dir from `dirname "$art"` and assert it is a
-live round dir. All three sites already build the payload as
-`$ROUND_DIR/$agent.payload`, so the derivation is sound and removes the
-positional hazard entirely. I reached the same conclusion independently while
-reading the call sites before this round.
+This is the repo's own recorded lesson: a new mode's validation arm must sit
+behind that mode, or unrelated callers stop working. Spec 0054 shipped exactly
+this mistake once already.
 
-### F5 — The revision's own provenance prose is now self-contradictory (`claude-p`)
+**Resolution:** scope the check explicitly to the `codex-plugin` branch, and
+name the predicate that defines a "live round dir" — `claude-p` asks the right
+question: inside `review_round_parent`, and holding a lease?
 
-Three sentences disagree after the mechanical count bump:
+### G4 — The check's timing is unspecified (`claude-p`)
 
-- `:24` — the live smoke "surfaced **ten defects** that nothing else had caught";
-- `:48` — defect 10 was found "while implementing AC3a, by neither a reviewer nor
-  a job";
-- `:58` — "Two of the ten were found by reviewers rather than by running
-  anything, and both were found by cross-model review of this spec."
+If the round-dir validation runs only on the cancel path, a dispatch with an
+out-of-round artifact has **already launched a Codex job** before the refusal
+fires — and then there is nothing to quarantine, which is the precise situation
+the check exists to prevent.
 
-Defect 10 was found by neither the smoke nor a reviewer, so `:24` overcounts what
-the smoke surfaced and `:58`'s second reviewer-found item is unidentified. This
-is my error, not the reviser's: I accepted a denominator bump without re-reading
-the sentences it changed.
+**Resolution:** the check runs **before `task` is launched**, and the spec says
+so.
 
-**Resolution:** state the provenance split explicitly — nine from the smoke and
-its follow-on work, one found while implementing AC3a — and name which items the
-review rounds found.
+### G5 — The refusal needs a positive control (`codex`)
+
+AC3b's negative asserts that an artifact outside a round dir fails by name.
+Nothing stops that passing for a dispatcher that refuses **every** artifact.
+
+**Resolution:** pair it with a positive case driving the shipped invocation
+with a valid round artifact — `codex` also notes AC3's external-cwd dispatch
+row now needs a valid round artifact in its fixture, since the precondition did
+not exist when that row was written.
+
+### G6 — The Why taxonomy's categories still do not map onto the ten items (`claude-p`)
+
+F5 fixed the arithmetic but not the classification. Defect 6 (`hooks.json`
+quoting) was found by `claude plugin validate`, a tool this repo had never run;
+it was not found by "talking to a real external service", and no other bullet
+fits it. Only defect 1 clearly fits that bullet.
+
+**Resolution:** either name which defects each bullet covers, or reword the
+external-service bullet to include the validator.
+
+### G7 — Three smaller corrections (`claude-p`)
+
+1. **The emitter count has a hole.** An emitter building the token from a
+   variable — `printf 'failed %s %s'` — escapes a `printf`-line count.
+   Acceptable only if the end-to-end row covers it; say so rather than leaving
+   it implied.
+2. **The doc-assertion row is a name grep**, the shape AC8b(ii) rejects. Tie it
+   explicitly to the end-to-end row that covers the behaviour, or it is the
+   weak form this spec elsewhere refuses.
+3. **AC10's floor re-derivation must include `REVIEW_FAILURE_REASONS`.** Adding
+   `codex-quarantine-failed` to that list (`review.lib.sh:344`) may move any row
+   pinning it.
 
 ## Regressions in previously-settled criteria
 
-Both reviewers swept the unchanged ACs and found none. Recorded specifically:
-
-- **AC9b resolves round 3's publication concern.** Both reviewers confirmed the
-  staged-then-validated-then-published sequence preserves `review.md` and
-  `review-snapshot.md` byte-identically, stamps no fingerprint, promotes no
-  status, and leaves the quorum calculation unchanged.
-- **Defect 10 is real and belongs here.** `claude-p` independently verified the
-  bare `printf … ; return 1` at `review-codex.lib.sh:867` and the absence of any
-  production `codex-plugin` quarantine call, and endorsed both the reasoning for
-  fixing it in this spec (AC3a's `cwd ` field is meaningless until something in
-  production writes it) and the decision to make the SKILL.md sentence true
-  rather than delete it.
-- AC1/AC2/AC3 remain consistent with the round-dir threading; AC4–AC8b are
-  untouched by the delta; AC10's parity list correctly gained
-  `review_codex_cancel_unconfirmed`.
-
-## Two carried notes for the plan
-
-- **`review-code` is unaffected by AC9a/AC9b** and should say so: its runbook
-  column records "Verdict written to: nothing durable", so it has no `review.md`
-  to stage or validate.
-- **The 119 + 1 name floor will move.** Existing dispatch rows that call the
-  `codex-plugin` path with three arguments must change once the missing-round-dir
-  refusal lands. Those edits need counting against AC10's floor so they do not
-  surface later as accidental drift.
+None, per both reviewers. Specifically re-confirmed: AC1–AC3 remain consistent
+with one cwd owning the lifecycle and AC3a extending it through recovery;
+AC4–AC9b are untouched by the delta; and AC2's tightened pass condition does
+not conflict with AC3b, because `review_codex_job_cancel` stays a pure
+predicate treating any terminal status as success.
 
 ## Recommendation
 
-Fix F1–F5 in `spec.md`, then re-review scoped. F1 and F2 are blocking: each
-would ship a defect of the same class this spec exists to remove. F3–F5 are
-corrections to rows and prose that are cheap now and expensive after planning.
-reviewed_sha256: 3387756e6bcecc09a369852f4a092b0bf7896c929088d1c8acabf4a7db47ed42
+Fix G1–G7 and re-review. G1 and G3 are the load-bearing ones: G1 because the
+spec currently promises a guarantee the design cannot deliver, and G3 because
+implementing it as written would break unrelated dispatch modes. G1's
+resolution is to *narrow the claim*, not to add a mechanism — the honest answer
+is that a failed quarantine write cannot be compensated for.
+reviewed_sha256: 77ec3f17a85adfa7eb7f4a3427b34d2fac6cae39571e689e6750129c2a185f55
