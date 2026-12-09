@@ -48,7 +48,7 @@ invites exactly the miscount this spec already made once:
 - **Defect 7** is a **live collision hazard in `/speccraft:spec:new` itself**,
   created when spec 0025 began archiving closed specs and never noticed since,
   because allocating an id is a thing the command tells a model to do by hand.
-- One is a **documented guarantee with no implementation**: the skill states
+- **Defect 10** is a **documented guarantee with no implementation**: the skill states
   that an unconfirmed Codex cancel quarantines the round dir, and every layer
   below that sentence exists — the outcome token, the quarantine writer, the
   resolver, the operator runbook — except the call that joins them. No test
@@ -56,7 +56,7 @@ invites exactly the miscount this spec already made once:
   `review_round_quarantine … codex-plugin` has 22 test call sites and zero
   production ones, so the suite exercises a path production never takes. Found
   while implementing AC3a, by neither a reviewer nor a job.
-- One was found by **this spec's own review round**, and is the sharpest
+- **Defect 9** was found by **this spec's own review round**, and is the sharpest
   argument in the list: spec 0054 added per-verdict `mode`/`model`/`vendor`
   reporting (**AC23**; AC23a is the separate `single_vendor_approval` flag), the round report emits them correctly — and the
   `cross-reviewer` **silently omitted the entire `## Reviewers` table** from the
@@ -67,7 +67,10 @@ invites exactly the miscount this spec already made once:
 
 Their provenance is not uniform, and the split is worth stating precisely
 because it says which check each one argues for. **Eight came from the live
-smoke and the audit of spec 0054's close work that it prompted.** **One was
+smoke and the audit of spec 0054's close work that it prompted** — an audit
+whose steps included running `claude plugin validate` for the first time in
+this repo's history, which is how defect 6 arrived; it is counted here with
+the audit, not with the smoke. **One was
 found by this spec's own cross-model review** — the `## Reviewers` table
 omission above — which is the process working as designed and is recorded here
 because the alternative reading, that the spec was right first time, would be
@@ -179,6 +182,19 @@ not given the round dir at all.
     deleting the payload and the output path of a Codex turn that, by the
     token's own definition, may still be running and writing. It is the one case
     where the sweep's "a quarantine outranks the lease" rule can never engage.
+    **And the sweep is only the slow half of the cost.** The round deletes the
+    dir itself, sooner: `review_round_cleanup`'s liveness gate
+    `review_round_all_terminal` loops exclusively over
+    `review_subagent_active_list` — `find … -name '*.subagent'`
+    (`review-round.lib.sh:1036-1048`) — and a Codex job leaves no such stamp,
+    so the list is empty and the function returns 0 under its own rule that "a
+    round with NO launch records is terminal". The runbook's end-of-round
+    `review_round_cleanup "$ROUND_DIR"` (`skills/review-round/SKILL.md:449`)
+    therefore `rm -rf`s the dir **in the same session**, not at lease expiry.
+    So the missing quarantine does not merely forfeit a later protection; it
+    forfeits the only thing standing between a live Codex turn and an immediate
+    delete. (Found by review round 3 on revision 1, which is also why AC3b
+    names a skipped cleanup as the failed-write consequent.)
     This is also why the fix belongs here rather than in a later spec: AC3a adds
     a `cwd ` field to a record that **production never writes**, so AC3a is
     test-only until the producer exists.
@@ -263,10 +279,25 @@ was observed active *before* the cancel and `cancelled` *after*.
     was missing. Required: the group's status is checked, the temp is asserted
     to carry the `id ` line and to end with its expected final line, and only
     then is it renamed; on any failure the temp is removed and the existing
-    `quarantine` file is left **byte-identical**. **Negative, by fault
-    injection before the rename:** the pre-existing blocks are unchanged
-    (`cmp -s`) and the writer returns non-zero — which is what makes AC3b's
-    `codex-quarantine-failed` branch reachable at all.
+    `quarantine` file is left **byte-identical**.
+    **And the CARRY-OVER is validated, not only the new block.** The three
+    checks above all interrogate the block being *added* and say nothing about
+    the blocks being *preserved*, so they pass on a record that has silently
+    lost every prior reviewer. Reproduced: for a group whose carry-over `cat`
+    fails while its `printf`s succeed, the group's exit status is **0** (it is
+    the last command's), the temp carries exactly one `id ` line, and the temp
+    ends with the expected final line — three passes over a record whose
+    earlier blocks are gone. Publishing it destroys a live reviewer's handle,
+    which is the round-8 defect the append behaviour exists to prevent
+    (`review-round.lib.sh:514-520`), reintroduced by the guard written to
+    protect it. So the copy's **own** status is checked, separately from the
+    group's, and the arithmetic is pinned: the published record's block count
+    equals the prior count + 1, read with `review_round_quarantine_count`.
+    **Negative, by fault injection of the carry-over read specifically** (not
+    merely "somewhere before the rename", which the three original checks
+    already survive): the pre-existing blocks are unchanged (`cmp -s`), the
+    count is unchanged, and the writer returns non-zero — which is what makes
+    AC3b's `codex-quarantine-failed` branch reachable at all.
     **Legacy blocks:** a block with no `cwd ` line is **retained with a named
     diagnostic**, never probed against a guessed cwd and never silently
     dropped — a wrong guess would delete a live reviewer's output path, which
@@ -318,15 +349,45 @@ was observed active *before* the cancel and `cancelled` *after*.
     is the same species of honest limit AC3a already states for a `subagent`
     quarantine, where no shell-reachable API can report whether the reviewer is
     alive: the operator is told, by name, what could not be guaranteed.
-    **Row (fault injection):** force `review_round_quarantine` to fail and
-    assert the four things that ARE guaranteed — the
+    **But the round must not delete the dir ITSELF — and today it does.** The
+    weaker guarantee above is still weaker than it sounds, because the fast
+    danger is not the sweep. `review_round_cleanup`'s only two liveness gates
+    are `review_round_quarantined` (no file, so no refusal) and
+    `review_round_all_terminal`, and the second loops **exclusively** over
+    `review_subagent_active_list`, which is `find … -name '*.subagent'`
+    (`:1036-1048`). A Codex job writes no such stamp, so that list is empty and
+    the function returns 0 by its own documented rule that "a round with NO
+    launch records is terminal". The runbook's end-of-round
+    `review_round_cleanup "$ROUND_DIR"` (`skills/review-round/SKILL.md:449`)
+    then `rm -rf`s the dir **in the same session**, under a job that by the
+    token's own definition may still be running. So "not protected against a
+    later lease-expired sweep" understates the exposure twice: it is true of
+    defect 10 as it stands today, and of any failed quarantine write after this
+    spec, that the dir goes at **round end** rather than at lease expiry.
+    **So the consequent is named, and it is a step NOT taken.** Stating only
+    the prohibition — "does not continue to finalize as though the cancel had
+    been handled" — is the AC9a mistake a third time, and leaves a planner to
+    invent the predicate. On `codex-quarantine-failed` the runbook **skips
+    `review_round_cleanup` for that round dir**, leaving it to lease
+    reclamation; verdict synthesis and the quorum computation still run, with
+    that agent non-counting as `REVIEW_FAILURE_REASONS` already provides. This
+    is guaranteeable where G1's survival assertion was not, and for a precise
+    reason: it requires **no second write** to the location whose write just
+    failed — only that an existing `rm -rf` not be reached.
+    **Row (fault injection), driving the shipped round caller:** force
+    `review_round_quarantine` to fail and assert the
     `failed codex-quarantine-failed <job-id>` token on stdout, the stderr
-    diagnostic naming both the round dir and the job id, a non-zero return, and
-    that the round does **not** continue to finalize as though the cancel had
-    been handled. It must NOT assert the dir survives a later lease-expired
-    sweep; that assertion was in this AC at revision 1 and was wrong, which is
-    why its absence is called out here rather than left as an omission a later
-    reader would try to fix.
+    diagnostic naming both the round dir and the job id, a non-zero return,
+    and — exercising the runbook's own end-of-round sequence rather than the
+    helper alone — that the payload and `$agent.out` are **still present after
+    the round ends**. The last of those is the part the helper's exit status
+    cannot establish on its own: `commands/spec/review.md:155` redirects
+    dispatch stdout into `$ROUND_DIR/$agent.out` while `$OUTCOMES` is appended
+    at `:88`, `:112`, `:118`, `:131`, `:137`, `:152` and `:193`, so nothing in
+    the shipped driver handles this outcome at the dispatch site today. It must
+    NOT assert the dir survives a later lease-expired sweep; that assertion was
+    in this AC at revision 1 and was wrong, which is why its absence is called
+    out here rather than left as an omission a later reader would try to fix.
     **It is the SOLE producer of the cancel-unconfirmed line.** The `printf` in
     `review_codex_job_cancel` (`review-codex.lib.sh:867`) is removed, leaving it
     a pure predicate, and a row asserts exactly **one** production emitter
@@ -364,8 +425,8 @@ was observed active *before* the cancel and `cancelled` *after*.
     fix for defect 10.
     So the round dir is derived as `dirname "$art"`, and the derivation is
     **validated, not assumed**: the dispatcher asserts the result is a live
-    round dir — inside `review_round_parent` and not itself quarantined — and
-    refuses **by name** otherwise. This is sound because the artifact path is
+    round dir and refuses **by name** otherwise. This is sound because the
+    artifact path is
     already a round-dir contract at every shipped site —
     `commands/spec/review.md:155` passes `$ART`, built at `:122` as
     `$ROUND_DIR/$agent.payload` from the dir created at `:85`, and both runbook
@@ -375,6 +436,36 @@ was observed active *before* the cancel and `cancelled` *after*.
     so no call site can get it wrong, and the runbook cannot drift from the
     command body the way the two drifted apart in spec 0054 (`review-code`
     looped agents with no notion of mode at all).
+    **"A live round dir" is a POSITIVE liveness predicate, and it is not "not
+    quarantined".** Revision 1 said "inside `review_round_parent` and not
+    itself quarantined"; review found that wrong in **both** directions, so
+    both halves are stated here.
+    *It was too loose.* "Inside" admits a **nested** directory, and
+    `review_round_sweep` iterates `for entry in "$parent"/*` (`:360`) —
+    **direct children only**. A quarantine written one level down protects
+    nothing at all, because the sweep never visits it; the dispatch would pass
+    validation and then buy the operator a guarantee that cannot engage. It
+    also admitted a dir whose lease had already expired, which a concurrent
+    sweep can reclaim before the cancel path writes anything.
+    *The unquarantined clause was too tight, and contradicted this repo's own
+    decision.* `review_round_quarantine` APPENDS blocks deliberately, because
+    "one round can have two reviewers whose stop never confirmed" (`:514-520`,
+    round 8). Refusing a dir that already holds a block would mean that once
+    *any* reviewer quarantines it — including a `subagent-stop-failed` written
+    for an unrelated agent — every later `codex-plugin` dispatch in that round
+    fails by name. That loses a reviewer to another agent's failure, silently
+    (at the round layer it reads as one more unavailable agent), and makes the
+    two-block case the writer exists to serve **unreachable in production**,
+    which would leave its 22 unit call sites exercising a state nothing can
+    produce — defect 10's own shape, reintroduced.
+    So the predicate is: a **direct child** of the canonical
+    `review_round_parent`, **not a symlink**, and **holding an unexpired
+    lease**. Whether it is quarantined is not consulted. **Row:** a round dir
+    already carrying a `subagent-stop-failed` block still accepts a
+    `codex-plugin` dispatch, and an unconfirmed cancel there **appends**, so
+    `review_round_quarantine_count` reads **2**. **Negatives:** a nested
+    directory under the round parent is refused by name, and so is a direct
+    child whose lease has expired.
     **The check is SCOPED to the `codex-plugin` branch and runs BEFORE the
     launch.** Both halves are load-bearing. *Scope:* it sits inside the
     `codex-plugin` arm of `review_dispatch_agent`'s mode `case`, never ahead of
@@ -401,7 +492,12 @@ was observed active *before* the cancel and `cancelled` *after*.
     its budget and whose cancel cannot be confirmed leaves the round dir
     quarantined, and a subsequent `review_round_sweep` — with the lease expired
     — **reports and retains** that dir instead of reclaiming it; the payload and
-    the agent output path are still present afterwards.
+    the agent output path are still present afterwards. **And exactly one
+    outcome line is recorded for that agent**, which is also what covers the
+    emitter count's variable-built hole described above: the retention
+    assertions by themselves would pass with a second emitter present, so
+    without the count this row would not in fact cover what that paragraph
+    says it covers.
     **Negative, demonstrated by running it:** reverting the helper to a bare
     `printf` of the outcome lets the same sweep reclaim the dir and delete the
     payload.
