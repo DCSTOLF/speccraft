@@ -280,24 +280,46 @@ was observed active *before* the cancel and `cancelled` *after*.
     to carry the `id ` line and to end with its expected final line, and only
     then is it renamed; on any failure the temp is removed and the existing
     `quarantine` file is left **byte-identical**.
-    **And the CARRY-OVER is validated, not only the new block.** The three
-    checks above all interrogate the block being *added* and say nothing about
-    the blocks being *preserved*, so they pass on a record that has silently
-    lost every prior reviewer. Reproduced: for a group whose carry-over `cat`
-    fails while its `printf`s succeed, the group's exit status is **0** (it is
-    the last command's), the temp carries exactly one `id ` line, and the temp
-    ends with the expected final line — three passes over a record whose
-    earlier blocks are gone. Publishing it destroys a live reviewer's handle,
-    which is the round-8 defect the append behaviour exists to prevent
-    (`review-round.lib.sh:514-520`), reintroduced by the guard written to
-    protect it. So the copy's **own** status is checked, separately from the
-    group's, and the arithmetic is pinned: the published record's block count
+    **And the CARRY-OVER is guarded EXPLICITLY, not by an ambient shell
+    option.** The three checks above all interrogate the block being *added*
+    and say nothing about the blocks being *preserved*. For a group whose
+    carry-over `cat` fails while its `printf`s succeed, the group's exit status
+    is **0** (it is the last command's), the temp carries exactly one `id `
+    line, and the temp ends with the expected final line — three passes over a
+    record whose earlier blocks are gone, which is the round-8 defect the
+    append behaviour exists to prevent (`review-round.lib.sh:514-520`).
+    **Corrected from revision 1's claim, by running it:** that loss does *not*
+    happen in the shipped writer, because `review.lib.sh:29` sets
+    `set -euo pipefail` and errexit aborts the function between the group and
+    the rename — verified in **both** bash and zsh, record preserved, non-zero
+    return. Revision 1 asserted the data loss was reachable on the strength of
+    the construct alone, tested outside the lib; that was wrong and is recorded
+    here rather than quietly dropped.
+    **The requirement therefore changes shape, and does not go away.** The
+    protection is **incidental**: nothing states it, nothing tests it, errexit
+    is an ambient option any caller can disable, and bats' own `run` disables
+    it outright. Measured with `set -e` removed and nothing else changed: the
+    write returns **0**, the record holds **one** block, and the prior
+    reviewer's handle is **gone** — so the guarantee is one `set +e` away from
+    the round-8 defect, in a file whose sibling already carries a comment about
+    deliberately working around `set -e` (`review-codex.lib.sh:102`). So the
+    copy's **own** status is checked, separately from the group's, and
+    correctness stops depending on how the caller's shell is configured. The
+    arithmetic is pinned alongside it: the published record's block count
     equals the prior count + 1, read with `review_round_quarantine_count`.
-    **Negative, by fault injection of the carry-over read specifically** (not
-    merely "somewhere before the rename", which the three original checks
-    already survive): the pre-existing blocks are unchanged (`cmp -s`), the
-    count is unchanged, and the writer returns non-zero — which is what makes
-    AC3b's `codex-quarantine-failed` branch reachable at all.
+    **And a failed write leaves no orphan temp** — today it leaves a stale
+    `.quarantine.tmp.<pid>`, reproduced in both shells, which is precisely the
+    "half-written record" shape the writer's own comment at `:510-512` warns an
+    operator against misreading.
+    **Rows:** a *run* premise establishing the loss is real with errexit off
+    (without it the explicit check reads as belt-and-braces); the same
+    injection with errexit off asserting the prior record is byte-identical
+    (`cmp -s`) and the return non-zero — which is what makes AC3b's
+    `codex-quarantine-failed` branch reachable at all; no surviving temp; and
+    the count floor. The injection targets the **carry-over read specifically**,
+    not "somewhere before the rename", because a generic pre-rename fault is
+    what the original three checks already survive and so could not tell a
+    fixed writer from a broken one.
     **Legacy blocks:** a block with no `cwd ` line is **retained with a named
     diagnostic**, never probed against a guessed cwd and never silently
     dropped — a wrong guess would delete a live reviewer's output path, which

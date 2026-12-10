@@ -548,17 +548,63 @@ review_round_quarantine() {
   # separated, and the FIRST block stays first — `_review_quarantine_field` and
   # `review_round_quarantine_resolve` read it, and this spec's earlier tests
   # pin the sweep's report format built from it.
-  local tmp="$dir/.quarantine.tmp.$$"
-  {
-    [ ! -f "$dir/quarantine" ] || { cat -- "$dir/quarantine"; printf '\n'; }
+  # The CARRY-OVER is copied in its own statement, with its own status checked,
+  # rather than as the first command of the assembling group. Inside the group
+  # it is unguarded: `{ … } > "$tmp"` exits with its LAST command's status, so a
+  # failed `cat` reaches the rename and publishes a record that has lost every
+  # prior reviewer — the round-8 defect this append behaviour exists to prevent.
+  #
+  # That loss does not happen today, but only because `review.lib.sh` sets
+  # `set -euo pipefail` and errexit aborts between the group and the rename.
+  # That protection is INCIDENTAL and this does not rely on it: errexit is an
+  # ambient option a caller can disable (bats' own `run` does), and with
+  # `set -e` removed and nothing else changed the write returns 0, the record
+  # holds one block, and the earlier reviewer's handle is gone. A guarantee one
+  # `set +e` away from silent data loss is not a guarantee.
+  #
+  # On any failure the temp is removed and `$dir/quarantine` is left
+  # byte-identical. An abandoned `.quarantine.tmp.<pid>` is the exact
+  # "half-written record" shape the comment above warns an operator against
+  # misreading.
+  local tmp="$dir/.quarantine.tmp.$$" prior=0
+  rm -f "$tmp"
+  if [ -f "$dir/quarantine" ]; then
+    prior="$(review_round_quarantine_count "$dir")"
+    if ! { cat -- "$dir/quarantine" && printf '\n'; } > "$tmp" 2>/dev/null; then
+      rm -f "$tmp"
+      review_error "review_round_quarantine: could not copy the existing record at $dir/quarantine; refusing to publish a record that would drop $prior earlier block(s)"
+      return 1
+    fi
+  fi
+  if ! {
     printf 'id %s\n' "$q_id"
     printf 'outcome %s\n' "$outcome"
     printf 'mode %s\n' "$mode"
     printf 'at %s\n' "$(_review_iso_now)"
     [ -z "$root" ] || printf 'root %s\n' "$root"
     [ -z "$cwd" ] || printf 'cwd %s\n' "$cwd"
-  } > "$tmp"
-  mv -f "$tmp" "$dir/quarantine"
+  } >> "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    review_error "review_round_quarantine: could not assemble the record for '$q_id' in $dir; $dir/quarantine is unchanged"
+    return 1
+  fi
+
+  # The arithmetic, before publishing: exactly one block was added. This is the
+  # check that catches a lost carry-over, which the per-field checks cannot —
+  # a record missing every prior block still has a well-formed new one.
+  local assembled
+  assembled="$(grep -c '^id ' "$tmp" 2>/dev/null || true)"
+  if [ "$assembled" -ne $((prior + 1)) ]; then
+    rm -f "$tmp"
+    review_error "review_round_quarantine: assembled record holds $assembled block(s), expected $((prior + 1)); refusing to publish and leaving $dir/quarantine unchanged"
+    return 1
+  fi
+
+  mv -f "$tmp" "$dir/quarantine" || {
+    rm -f "$tmp"
+    review_error "review_round_quarantine: could not publish the record to $dir/quarantine"
+    return 1
+  }
 }
 
 # review_round_quarantined <dir> — zero when the dir is quarantined.

@@ -1316,3 +1316,202 @@ q_field() {
     return 1
   fi
 }
+
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC3a — the carry-over is guarded EXPLICITLY, not by an ambient
+# shell option
+#
+# The writer assembles into a same-dir temp and publishes with `mv -f`. The
+# `{ … } > "$tmp"` group's exit status is only its LAST command's, so a failed
+# carry-over `cat` reaches the rename, publishes a record that has lost every
+# previously-appended block, and returns 0. That is the round-8 defect the
+# append behaviour exists to prevent (`review-round.lib.sh` round-8 comment).
+#
+# Today it does not happen — but only because `review.lib.sh:29` sets
+# `set -euo pipefail`, and errexit aborts the function before the rename. That
+# protection is INCIDENTAL: nothing states it, nothing tests it, it is an
+# ambient option any caller can turn off, and `run` in bats disables errexit
+# outright. The premise row below proves the hazard is one `set +e` away, which
+# is the whole argument for checking the carry-over's own status instead.
+# ---------------------------------------------------------------------------
+
+# mutant_round_lib <sed-expr> [<target>] — a COPY of commands/spec/ with one
+# file mutated (default review-round.lib.sh). Echoes the directory; returns 1
+# when the mutation changed nothing, which would otherwise make every negative
+# here pass against an unmodified lib.
+mutant_round_lib() {
+  local src="$PLUGIN_DIR/commands/spec" dir="$TEST_DIR/mutant/spec"
+  local target="${2:-review-round.lib.sh}"
+  rm -rf "$TEST_DIR/mutant"
+  mkdir -p "$dir"
+  cp "$src"/*.sh "$dir/"
+  sed "$1" "$src/$target" > "$dir/$target"
+  if cmp -s "$src/$target" "$dir/$target"; then
+    return 1
+  fi
+  printf '%s\n' "$dir"
+}
+
+# write_two_blocks <lib-dir> <round-dir> <root> — first block with the real
+# writer's contract, second through whatever lib-dir provides. Echoes the
+# second call's exit status.
+write_two_blocks() {
+  local libdir="$1" d="$2" root="$3" rc=0
+  bash -c ". '$libdir/review.lib.sh' && review_round_quarantine '$d' job-keep codex-cancel-unconfirmed codex-plugin '$root' '$REPO'" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || { echo "setup write failed ($rc)" >&2; return 2; }
+  rc=0
+  bash -c ". '$libdir/review.lib.sh' && review_round_quarantine '$d' job-second codex-cancel-unconfirmed codex-plugin '$root' '$REPO'" >/dev/null 2>&1 || rc=$?
+  printf '%s\n' "$rc"
+}
+
+@test "with errexit off, the carry-over status check alone refuses a failed copy" {
+  # Each guard must be independently sufficient, and both are exercised with
+  # errexit OFF: the point of checking the copy explicitly is that correctness
+  # stops depending on an ambient shell option any caller can disable (bats'
+  # own `run` does). Measured before this AC landed, with `set -e` removed and
+  # nothing else changed, the pre-fix writer returned 0, kept one block, and
+  # dropped the earlier reviewer's handle.
+  #
+  # Here the BLOCK-COUNT check is neutralized, so the carry-over status check
+  # is the only thing left standing.
+  source "$LIB"
+  codex_stub_env
+  local d root dir before rc=0
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+
+  dir="$(mutant_round_lib 's|-ne $((prior + 1))|-lt 0|; s|cat -- "$dir/quarantine" \&\& printf|cat -- "$dir/quarantine.absent" \&\& printf|')" || {
+    echo "the mutation changed nothing — the count check or the carry-over copy has moved" >&2
+    return 1
+  }
+  sed 's|^set -euo pipefail|set -uo pipefail|' "$PLUGIN_DIR/commands/spec/review.lib.sh" > "$dir/review.lib.sh"
+
+  bash -c ". '$dir/review.lib.sh' && review_round_quarantine '$d' job-keep codex-cancel-unconfirmed codex-plugin '$root' '$REPO'" >/dev/null 2>&1
+  before="$TEST_DIR/before-a"
+  cp "$d/quarantine" "$before"
+
+  rc=0
+  bash -c ". '$dir/review.lib.sh' && review_round_quarantine '$d' job-second codex-cancel-unconfirmed codex-plugin '$root' '$REPO'" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || {
+    echo "with the count check gone, the carry-over status check must still refuse" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  }
+  cmp -s "$before" "$d/quarantine" || {
+    echo "the prior record was not preserved:" >&2
+    diff "$before" "$d/quarantine" >&2 || true
+    return 1
+  }
+}
+
+@test "with errexit off, the block-count check alone refuses a lost carry-over" {
+  # The converse: the carry-over's status check is neutralized (the `!` is
+  # dropped, so a failed copy is not detected there), leaving the arithmetic as
+  # the only guard. It is the check that catches a lost carry-over which no
+  # per-field check can — a record missing every prior block still has a
+  # perfectly well-formed new one.
+  source "$LIB"
+  codex_stub_env
+  local d root dir before rc=0
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+
+  dir="$(mutant_round_lib 's|if ! { cat -- "$dir/quarantine"|if { cat -- "$dir/quarantine.absent"|')" || {
+    echo "the mutation changed nothing — the carry-over guard has moved" >&2
+    return 1
+  }
+  sed 's|^set -euo pipefail|set -uo pipefail|' "$PLUGIN_DIR/commands/spec/review.lib.sh" > "$dir/review.lib.sh"
+
+  bash -c ". '$dir/review.lib.sh' && review_round_quarantine '$d' job-keep codex-cancel-unconfirmed codex-plugin '$root' '$REPO'" >/dev/null 2>&1
+  before="$TEST_DIR/before-b"
+  cp "$d/quarantine" "$before"
+
+  rc=0
+  bash -c ". '$dir/review.lib.sh' && review_round_quarantine '$d' job-second codex-cancel-unconfirmed codex-plugin '$root' '$REPO'" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || {
+    echo "with the carry-over guard gone, the block-count check must still refuse" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  }
+  cmp -s "$before" "$d/quarantine" || {
+    echo "the prior record was not preserved:" >&2
+    diff "$before" "$d/quarantine" >&2 || true
+    return 1
+  }
+}
+
+@test "a failed carry-over read preserves the prior record even with errexit off" {
+  # The requirement: correctness must not depend on an ambient shell option.
+  # Same mutant and same `set +e` as the premise row — the ONLY difference is
+  # that the writer is expected to check the carry-over's own status.
+  source "$LIB"
+  codex_stub_env
+  local d root dir before rc
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+
+  dir="$(mutant_round_lib 's|cat -- "$dir/quarantine"|cat -- "$dir/quarantine.absent"|')" || return 1
+  sed 's|^set -euo pipefail|set -uo pipefail|' "$PLUGIN_DIR/commands/spec/review.lib.sh" > "$dir/review.lib.sh"
+
+  bash -c ". '$dir/review.lib.sh' && review_round_quarantine '$d' job-keep codex-cancel-unconfirmed codex-plugin '$root' '$REPO'" >/dev/null 2>&1
+  before="$TEST_DIR/before"
+  cp "$d/quarantine" "$before"
+
+  rc=0
+  bash -c ". '$dir/review.lib.sh' && review_round_quarantine '$d' job-second codex-cancel-unconfirmed codex-plugin '$root' '$REPO'" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || {
+    echo "a failed carry-over read must report failure on its own, not rely on errexit" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  }
+  cmp -s "$before" "$d/quarantine" || {
+    echo "the prior record was not left byte-identical:" >&2
+    diff "$before" "$d/quarantine" >&2 || true
+    return 1
+  }
+}
+
+@test "a failed write leaves no orphan temp in the round dir" {
+  # A stale `.quarantine.tmp.<pid>` is litter an operator reading the dir has
+  # to interpret, and it is exactly the shape the writer's own comment warns
+  # about being mistaken for a half-written record. Reproduced today in BOTH
+  # bash and zsh: errexit aborts the function between the group and the
+  # rename, so the temp is created and then abandoned.
+  source "$LIB"
+  codex_stub_env
+  local d root dir
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+
+  dir="$(mutant_round_lib 's|cat -- "$dir/quarantine"|cat -- "$dir/quarantine.absent"|')" || return 1
+  write_two_blocks "$dir" "$d" "$root" >/dev/null || return 1
+
+  if ls "$d"/.quarantine.tmp.* >/dev/null 2>&1; then
+    echo "an orphaned temp survived a failed write:" >&2
+    ls -a "$d" >&2
+    return 1
+  fi
+}
+
+@test "the published record's block count is the prior count plus one" {
+  source "$LIB"
+  codex_stub_env
+  local d root
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+
+  review_round_quarantine "$d" job-one codex-cancel-unconfirmed codex-plugin "$root" "$REPO"
+  [ "$(review_round_quarantine_count "$d")" -eq 1 ]
+  review_round_quarantine "$d" job-two codex-cancel-unconfirmed codex-plugin "$root" "$REPO"
+  [ "$(review_round_quarantine_count "$d")" -eq 2 ] || {
+    echo "expected the second block to APPEND; count is $(review_round_quarantine_count "$d")" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  }
+}
