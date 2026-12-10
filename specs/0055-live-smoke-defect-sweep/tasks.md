@@ -23,7 +23,7 @@ is 30s and `spec-review-codex.bats` alone takes 61s.
 - [x] T2 — GREEN: launch at the workspace root, and make the cancel row prove a cancel (AC1, AC2) — shipped `b2aaa39`
   - [x] T2.a — `live_launch` derives its cwd from `speccraft-state find-root`
   - [x] T2.b — the AC26a body requires non-terminal before and `cancelled` after
-  done: $ grep -qF 'speccraft-state find-root' tests/hooks/live-codex-smoke.bats && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/live-codex-smoke.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -ge 11 && test "$(printf '%s\n' "$o" | grep -c '# skip')" -eq 2
+  done: $ grep -qF 'speccraft-state find-root' tests/hooks/live-codex-smoke.bats && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/live-codex-smoke.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 11 && test "$(printf '%s\n' "$o" | grep -c '# skip')" -eq 2
 
 - [x] T3 — RED: one cwd for task, status, result and cancel (AC3) — shipped `f9a4e5f`
   done: $ grep -qF '@test "task status result and cancel all carry the dispatcher'"'"'s cwd"' tests/hooks/spec-review-codex.bats && grep -qF '@test "a dispatch given a cwd outside the repo still resolves its own job"' tests/hooks/spec-review-codex.bats && grep -qF '@test "dropping the cwd from any one post-launch codex helper fails the lifecycle row"' tests/hooks/spec-review-codex.bats
@@ -69,7 +69,7 @@ wrong home.
   - the carry-over is copied in its **own statement with its own status checked**, not as the first command of the assembling group; the assembly appends; the block count must equal `prior + 1` before publishing; on **any** failure the temp is removed and `quarantine` is left byte-identical with a named diagnostic.
   - correctness no longer depends on how the caller's shell is configured — the two bite rows run with errexit off and still pass.
   - green: full suite **1110 ok / 0 not ok / 2 skip**. Verified under zsh: happy path appends to 2 blocks, zero orphan temps. Drift clean; `bin/` uncommitted.
-  done: $ grep -qF 'refusing to publish a record that would drop' commands/spec/review-round.lib.sh && grep -qF 'refusing to publish and leaving' commands/spec/review-round.lib.sh && grep -qF 'could not publish the record to' commands/spec/review-round.lib.sh && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-round-dir.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -ge 64
+  done: $ grep -qF 'refusing to publish a record that would drop' commands/spec/review-round.lib.sh && grep -qF 'refusing to publish and leaving' commands/spec/review-round.lib.sh && grep -qF 'could not publish the record to' commands/spec/review-round.lib.sh && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-round-dir.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 66
 
 - [x] T9 — RED: the diagnostic reaches the operator through the SWEEP (AC3a)
   - red observed: the sweep printed only `<dir>: quarantined codex-cancel-unconfirmed task-legacy lease-expired <ts>` — the generic line, naming the **first** block (`_review_quarantine_field` stops at the first match) with no reason and no release path.
@@ -390,20 +390,29 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
   - green: **1221 ok / 0 not ok / 2 skip**.
   done: $ test -f tests/hooks/stubs/cwd-keyed-node.sh && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-codex.bats tests/hooks/spec-review-round-dir.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0
 
-- [ ] T39 — Close gate: suite, floor count, Go, drift, `bin/` (AC10). **[300s]**
-  - [ ] T39.a — full `tests/hooks/` green, no `not ok`, and the **new total row count recorded** in `plan.md` and `changelog.md` (projection ~1187; the *measured* figure is what gets recorded — an unexplained change is indistinguishable from drift)
-  - [ ] T39.b — the 0052 floor is 120 rows with exactly one name differing from `19317e5`
-  - [ ] T39.c — `go test -C tools -count=1 ./...` green
-  - [ ] T39.d — drift clean; `bin/` and `tools/bin/` uncommitted
-  - [ ] T39.e — `tasks-verify` structural clean — **without `--run`**, which inside a predicate is unbounded self-recursion
+- [x] T39 — Close gate: suite, floor count, Go, drift, `bin/` (AC10). **[300s]**
+  - [x] T39.a — full `tests/hooks/` green, no `not ok`, and the **new total row count recorded** in `plan.md` and `changelog.md` (projection ~1187; the *measured* figure is what gets recorded — an unexplained change is indistinguishable from drift)
+    - **measured 1221**, not the projected ~1187; `1221 ok / 0 not ok / 2 skip`, the 2 skips being T40.a's credit-gated live smoke. Delta **+122** over the 1099 baseline. Recorded in `plan.md` §0a and `changelog.md`, with the baseline table left as measured on day one rather than overwritten — a baseline that moves cannot be a baseline.
+    - cross-checked **two ways**, because this is the figure AC10's floor is pinned to: `bats --count tests/hooks/` and `grep -c '^@test' tests/hooks/*.bats` both give 1221. The `find` hazard from `plan.md` §0 was re-confirmed rather than assumed, and is still off by exactly 2.
+  - [x] T39.b — the 0052 floor is 120 rows with exactly one name differing from `19317e5` — **120 names, 1 differing.** Intact.
+  - [x] T39.c — `go test -C tools -count=1 ./...` green: every package `ok`.
+  - [x] T39.d — drift clean; `bin/` and `tools/bin/` uncommitted (0 tracked changes under either).
+  - [x] T39.e — `tasks-verify` structural clean — **without `--run`**, which inside a predicate is unbounded self-recursion. Exit 0. (`--run` is also clean, at `SPECCRAFT_TASKS_VERIFY_TIMEOUT=900s` — **with the unit**; a bare number silently keeps the 30s default and reds four tasks on timeout alone, which happened once during this task and is not a failure.)
   - ⚠ tighten every `-ge` floor to the exact measured count before close, or it will not bite on a deleted file.
-  done: $ o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/ 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -ge 1180 && test "$(grep -c '^@test' tests/hooks/spec-review-payload.bats)" -eq 120 && T="$(mktemp)" && git show 19317e5:tests/hooks/spec-review-payload.bats | grep '^@test' > "$T" && test "$(grep '^@test' tests/hooks/spec-review-payload.bats | grep -Fxv -f "$T" | wc -l | tr -d ' ')" -eq 1 && rm -f "$T" && go test -C tools -count=1 ./... >/dev/null && PATH="$PWD/bin:$PATH" speccraft-drift scan-all >/dev/null && PATH="$PWD/bin:$PATH" speccraft-state tasks-verify specs/0055-live-smoke-defect-sweep/tasks.md && test -z "$(git status --porcelain bin/ tools/bin/)"
+    - done for all three **row-count** floors: suite `-eq 1221`, `spec-review-round-dir` `-eq 66`, `live-codex-smoke` `-eq 11`. No 2+-digit `-ge` remains in this file.
+    - **pattern-occurrence floors are deliberately left `-ge`**, and the distinction is the point: a `grep -c` over a source file asserts "at least one call site exists", so pinning it exactly would red on any honest refactor while buying nothing. The deleted-file regression this warning is about is a ROW-count regression.
+  done: $ o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/ 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 1221 && test "$(grep -c '^@test' tests/hooks/spec-review-payload.bats)" -eq 120 && T="$(mktemp)" && git show 19317e5:tests/hooks/spec-review-payload.bats | grep '^@test' > "$T" && test "$(grep '^@test' tests/hooks/spec-review-payload.bats | grep -Fxv -f "$T" | wc -l | tr -d ' ')" -eq 1 && rm -f "$T" && go test -C tools -count=1 ./... >/dev/null && PATH="$PWD/bin:$PATH" speccraft-drift scan-all >/dev/null && PATH="$PWD/bin:$PATH" speccraft-state tasks-verify specs/0055-live-smoke-defect-sweep/tasks.md && test -z "$(git status --porcelain bin/ tools/bin/)"
 
 - [ ] T40 — MANUAL, credit-spending: the live smoke, the validator, the macOS leg (AC2, AC7, AC10)
   - [ ] T40.a — `SPECCRAFT_LIVE_CODEX_SMOKE=1 bats tests/hooks/live-codex-smoke.bats` on a credentialed host: AC26 and AC26a both pass, and AC26a observes a **non-terminal** status before the cancel and **`cancelled`** after. **Transcribe both observations.**
-  - [ ] T40.b — `claude plugin validate .` reports **no** unquoted-placeholder warning (the command exits 0 either way, so the output is the oracle)
-  - [ ] T40.c — the macOS CI leg green on PR #5
+  - [x] T40.b — `claude plugin validate .` reports **no** unquoted-placeholder warning (the command exits 0 either way, so the output is the oracle)
+    - run in-repo: `✔ Validation passed with warnings`, and **zero** mentions of `unquoted`, `quote` or `CLAUDE_PLUGIN_ROOT` in the whole output, against a measured baseline of **exactly 5** — one per bare hook entry. The three remaining warnings are unrelated and pre-existing (no marketplace description, no plugin icon). Transcribed in `changelog.md`.
+  - [x] T40.c — the macOS CI leg green on PR #5
+    - run **48636717831** at `8c48acd`: **success on all five real jobs**, Linux and macOS both. That leg is what verified the three fixes no local run can reach (T43/T47's injection, T46's depth-1 guard, the id allocator).
+    - ⚠ the immediately preceding run (48629612462, `149426b`) reports `failure` and **is not one**: `Go unit tests (macOS)` was `cancelled` with **0 steps**, this repo's recorded signature for runner **starvation**. The four real jobs were green there and all five were green on the next commit. The distinction is invisible from the conclusion and visible only from the step count — recorded in `changelog.md` for that reason.
   - **Operator only — no agent may spend credits on a credentialed host.** The predicate proves the observations were *transcribed*, not that they occurred; that residue is irreducible and is the contract 0054's AC26 shipped under.
+  - **T40 stays UNTICKED and its predicate stays RED, on purpose.** T40.b and T40.c are both done and transcribed; T40.a is not, and the predicate greps `changelog.md` for the literal phrase naming the AC26a observation. Writing that phrase as a placeholder would satisfy the predicate while the run has not happened — turning a knowingly weak predicate into a **false** one, which is the same false-attestation failure this whole spec sweeps. So `changelog.md` states the task is outstanding **without** using the phrase, and the red is the honest signal.
+  - to finish: an operator runs `SPECCRAFT_LIVE_CODEX_SMOKE=1 bats tests/hooks/live-codex-smoke.bats` on a credentialed host and pastes what it observed — a **non-terminal** status before the cancel and **`cancelled`** after — into `changelog.md`. The two `# skip` rows in the suite are exactly this pair, skipping with a stated reason rather than passing vacuously.
   done: $ grep -qF 'AC26a live observation' specs/0055-live-smoke-defect-sweep/changelog.md && grep -qF 'claude plugin validate' specs/0055-live-smoke-defect-sweep/changelog.md
 
 ## Review remediation — the scoped `review-code` round on the AC3b diff

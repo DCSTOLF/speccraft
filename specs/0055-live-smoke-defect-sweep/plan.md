@@ -32,6 +32,33 @@ and an AC10 floor silently off by two. `bats -r tests/hooks/` would actually
 *run* that fixture. This is recorded because the wrong figure was computed twice
 during this spec's own work.
 
+### 0a. Measured CLOSING count (T39.a) — the baseline above is the START
+
+The table above is the **starting** baseline and is left as measured on day one;
+this is the figure at the close gate, derived the same sanctioned way.
+
+| quantity | value | note |
+|---|---|---|
+| `@test` rows the suite runs | **1221** | `bats --count tests/hooks/` |
+| suite result | 1221 `ok`, **0 `not ok`**, 2 `# skip` | the 2 skips are T40.a's credit-gated live smoke |
+| delta over the 1099 baseline | **+122** | |
+| `spec-review-payload.bats` names | **120**, exactly **1** differing from `19317e5` | the 0052 floor (T39.b), unchanged |
+| `go test -C tools -count=1 ./...` | all packages `ok` | T39.c |
+| `speccraft-drift scan-all` | clean; `bin/` and `tools/bin/` carry no tracked change | T39.d |
+| `tasks-verify` **without** `--run` | exit 0 | T39.e — with `--run` inside a predicate it is unbounded self-recursion |
+
+Cross-checked two ways, because the figure is the one AC10's floor is pinned to:
+`bats --count tests/hooks/` and `grep -c '^@test' tests/hooks/*.bats` **both**
+give 1221. The `find` hazard in the warning below is still live and still off by
+exactly 2 — re-confirmed rather than assumed.
+
+Every `-ge` row-count floor in `tasks.md` is now **`-eq`** against its measured
+value (suite 1221, `spec-review-round-dir` 66, `live-codex-smoke` 11), per T39's
+own warning: a `-ge` floor does not bite when a whole test FILE is deleted, which
+is the regression it exists to catch. Pattern-occurrence floors (`grep -c` over a
+source file) are deliberately left as `-ge`: they assert "at least one call site
+exists", and an exact count there would red on any honest refactor.
+
 **Measured per-file runtimes** — load-bearing, because the predicate budget is
 30s: `spec-review-codex.bats` **61s** (even `-f 'cwd'` over 3 polling rows is
 24s), whole suite ~180s, `go test` ~16s; `spec-review-round-dir` 5s,
