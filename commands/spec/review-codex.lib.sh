@@ -929,7 +929,7 @@ review_codex_cancel_unconfirmed() {
   # so the consequent is explicit — a distinct token the quorum layer already
   # treats as non-counting, a diagnostic naming the dir and the job, non-zero.
   if ! review_round_quarantine "$dir" "$job_id" codex-cancel-unconfirmed codex-plugin "$root" "$cwd"; then
-    review_error "review_codex_cancel_unconfirmed: could not quarantine '$dir' for job '$job_id' — the payload and output path are NOT protected and a later sweep may reclaim them; finish or confirm job '$job_id' by hand"
+    review_error "review_codex_cancel_unconfirmed: could not quarantine '$dir' for job '$job_id' — the payload and output path are NOT protected. The round skips its own cleanup on this outcome, so they survive THIS session, but nothing keeps them past lease expiry; finish or confirm job '$job_id' by hand"
     printf 'failed codex-quarantine-failed %s\n' "$job_id"
     return 1
   fi
@@ -955,12 +955,6 @@ review_codex_unavailable_message() {
     "$reason"
 }
 
-# _review_codex_dispatch <agents.toml> <agent> <artifact> <cwd> <timeout-s> —
-# the whole codex-plugin path: resolve, preflight, launch, poll, collect, parse.
-#
-# On success the reviewer's response goes to stdout. Every failure emits one
-# `failed <token>` line (or `timeout`) and returns non-zero, so the caller
-# records an outcome rather than a verdict.
 # _review_codex_round_dir_live <dir> — is this a live review round dir?
 #
 # POSITIVE liveness, three clauses, and "not quarantined" is deliberately NOT
@@ -1035,6 +1029,12 @@ _review_codex_round_dir_live() {
   return 0
 }
 
+# _review_codex_dispatch <agents.toml> <agent> <artifact> <cwd> <timeout-s> —
+# the whole codex-plugin path: resolve, preflight, launch, poll, collect, parse.
+#
+# On success the reviewer's response goes to stdout. Every failure emits one
+# `failed <token>` line (or `timeout`) and returns non-zero, so the caller
+# records an outcome rather than a verdict.
 _review_codex_dispatch() {
   local toml="$1" agent="$2" art="$3" cwd="$4" timeout_s="$5"
 
