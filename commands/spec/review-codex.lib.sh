@@ -833,6 +833,17 @@ _review_codex_poll() {
 # review_codex_job_cancel <root> <job-id> <cwd> — cancel the job and CONFIRM it
 # stopped. Zero only on confirmed cancellation.
 #
+# A PURE PREDICATE: it detects, it does not record. It prints nothing on
+# either path, and the caller turns a non-zero return into the round outcome
+# by way of `review_codex_cancel_unconfirmed`, which is the sole emitter of
+# the `failed codex-cancel-unconfirmed <job-id>` line (AC3b).
+#
+# It used to emit that line itself, and could not do the other half: the line
+# tells the operator their payload and output path are being kept, and this
+# function has no round dir in reach to keep them with. Two emitters of one
+# promise, only one of which can honour it, and after the fact nothing can
+# tell which one spoke.
+#
 # The cwd is REQUIRED and must be the launch cwd. A cancel aimed at the wrong
 # store cannot find the job, so the turn keeps running while the confirming
 # status reports it active — `codex-cancel-unconfirmed`, which is the honest
@@ -842,7 +853,8 @@ _review_codex_poll() {
 # success while the following status still shows the job active is
 # `failed codex-cancel-unconfirmed <job-id>`, NOT a timeout — a reviewer that
 # may still be running must never be recorded as merely having timed out. The
-# job id is named so an operator can finish it off by hand.
+# job id reaches the record through the caller, so an operator can finish it
+# off by hand.
 #
 # No signals anywhere in this path. `cancel` is the only route to
 # interruptAppServerTurn; a process-group kill would stop this caller and leave
@@ -864,7 +876,8 @@ review_codex_job_cancel() {
     return 0
   fi
 
-  printf 'failed codex-cancel-unconfirmed %s\n' "$job_id"
+  # No outcome line here — see the header. The caller records it, because only
+  # the caller can quarantine first.
   return 1
 }
 
@@ -1004,10 +1017,18 @@ _review_codex_dispatch() {
     # The job outlived its budget. Cancel, and CONFIRM — an unconfirmed cancel
     # is never reported as a plain timeout, because the reviewer may still be
     # running.
-    local cancel_out cancel_rc=0
-    cancel_out="$(review_codex_job_cancel "$root" "$job_id" "$cwd")" || cancel_rc=$?
+    local cancel_rc=0 round_dir
+    review_codex_job_cancel "$root" "$job_id" "$cwd" || cancel_rc=$?
     if [ "$cancel_rc" -ne 0 ]; then
-      printf '%s\n' "$cancel_out"
+      # The round dir is the artifact's parent: the round owns the payload it
+      # handed to this dispatch, and that payload plus `<agent>.out` are
+      # exactly what the operator needs to finish the turn by hand.
+      round_dir="$(dirname "$art")"
+      # Guarded explicitly, not left to ambient errexit. This helper ALWAYS
+      # returns non-zero — that is its contract, both outcomes are failures —
+      # so an unguarded call under `set -e` (set at review.lib.sh:29) would
+      # exit the orchestrator's shell rather than return from this function.
+      review_codex_cancel_unconfirmed "$round_dir" "$job_id" "$root" "$cwd" || true
       return 1
     fi
     printf 'timeout\n'

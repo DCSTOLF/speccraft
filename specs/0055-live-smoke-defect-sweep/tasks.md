@@ -111,8 +111,13 @@ wrong home.
   - the emitter count is scoped to `*.sh` — a fenced example in a runbook is not a production emitter. Checked that no `.md` under `commands/` or `skills/` holds an emitter-shaped line, so the scoping hides nothing today.
   done: $ grep -qF '@test "exactly one production printf under commands/ emits the cancel-unconfirmed token"' tests/hooks/spec-review-codex.bats && grep -qF '@test "the emitter count bites on a second printf added anywhere under commands/"' tests/hooks/spec-review-codex.bats && grep -qF '@test "rewording the comment does not change the emitter count"' tests/hooks/spec-review-codex.bats && grep -qF '@test "review_codex_job_cancel is a pure predicate and prints nothing on the unconfirmed path"' tests/hooks/spec-review-codex.bats
 
-- [ ] T14 — GREEN: remove the `printf` at `review-codex.lib.sh:867` (AC3b)
+- [x] T14 — GREEN: remove the `printf` at `review-codex.lib.sh:867` (AC3b)
   - doc header updated in lockstep (it documents the printing behaviour today); `_review_codex_dispatch`'s cancel branch (`:951-955`) points at the new helper.
+  - green: codex 118 ok / 0 not ok, full suite **1126 ok / 0 not ok / 2 skip**. One emitter remains, `review-codex.lib.sh:937`.
+  - the branch derives `round_dir="$(dirname "$art")"` **locally**, because T16.b is what hoists a derivation ahead of the launch and adds the liveness check. Wiring the branch here rather than in T16 is what keeps the existing end-to-end mutant row (`spec-review-codex.bats`, the no-`--cwd` cancel scenario) green: it asserts the token reaches the dispatch's stdout, and removing the old `printf` without a new owner would have red-ed it.
+  - the new call is guarded with `|| true` **explicitly**. The helper always returns non-zero — both its outcomes are failures, that is its contract — so an unguarded call under the `set -euo pipefail` at `review.lib.sh:29` would exit the orchestrator's shell instead of returning from the function. Same lesson as T7/T8: never let ambient errexit be the mechanism.
+  - `cancel_out="$(…)"` capture dropped: with `job_cancel` silent there is nothing to capture, and the capture was the thing that made the old emitter look like it belonged there.
+  - verified under **zsh**: helper rc 1, one outcome line, dir quarantined.
   done: $ test "$(grep -cE "^[[:space:]]*(printf|echo).*codex-cancel-unconfirmed" commands/spec/review-codex.lib.sh)" -eq 1 && grep -qF 'review_codex_cancel_unconfirmed' commands/spec/review-codex.lib.sh
 
 - [ ] T15 — RED: the round dir is DERIVED and VALIDATED, scoped to `codex-plugin`, pre-launch (AC3b)
