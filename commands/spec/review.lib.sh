@@ -341,7 +341,7 @@ REVIEW_NON_VERDICTS="refused timeout failed attestation-failed"
 # tell a NEW reason from a TYPO of an existing one — and a typo'd reason is
 # recorded, classified as a non-verdict, and reported to the operator as if it
 # meant something. The round looks like it explained itself and did not.
-REVIEW_FAILURE_REASONS="codex-cancel-unconfirmed codex-output-unparseable codex-plugin-unavailable codex-task-error codex-wrote-files duplicate-output permission-denied subagent-launch subagent-no-output subagent-permission-denied subagent-stop-failed subagent-wrote-files"
+REVIEW_FAILURE_REASONS="codex-cancel-unconfirmed codex-output-unparseable codex-plugin-unavailable codex-quarantine-failed codex-task-error codex-wrote-files duplicate-output permission-denied subagent-launch subagent-no-output subagent-permission-denied subagent-stop-failed subagent-wrote-files"
 
 # review_failure_reason_known <reason> — 0 when registered, 1 and a named error
 # otherwise. The error lists the table, so a near-miss is diagnosable from the

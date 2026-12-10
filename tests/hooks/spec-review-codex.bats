@@ -2394,3 +2394,156 @@ mode = "codex-plugin"'
     return 1
   }
 }
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC3b — an unconfirmed Codex cancel quarantines in PRODUCTION
+#
+# `skills/aux-agents/SKILL.md` states that an unconfirmed cancel "records
+# `failed codex-cancel-unconfirmed <job-id>` and quarantines the round
+# directory". Only the first half existed: `review_codex_job_cancel` printed
+# the line and returned 1, and `review_round_quarantine … codex-plugin` had 22
+# TEST call sites and zero production ones — the suite exercised a path
+# production never took. So `review_round_sweep` saw an ordinary lease-expired
+# dir and reclaimed it, deleting the payload and output path of a turn that by
+# the token's own definition may still be running.
+#
+# This helper is the symmetric counterpart of `review_subagent_stop_failed`:
+# one function that cannot record the outcome WITHOUT quarantining.
+# ---------------------------------------------------------------------------
+
+# cancel_unconfirmed_fixture — a round dir and a companion root, echoing the
+# round dir. The round dir is a real one under the rounds parent, because
+# AC3b's dispatch-side precondition requires that and a `mktemp` dir would not
+# survive it later.
+cancel_unconfirmed_fixture() {
+  make_companion_root "$TEST_DIR/root" 1.0.6
+  mkdir -p "$FAKE_REPO/.speccraft"
+  review_round_dir_create spec 0055 600
+}
+
+@test "review_codex_cancel_unconfirmed exists and takes four positionals" {
+  source "$LIB"
+  codex_env
+  # EXISTENCE FIRST, explicitly. Without this the named-error rows below would
+  # be satisfied by `command not found` — a non-zero status and a message that
+  # happens to contain the function's name.
+  command -v review_codex_cancel_unconfirmed >/dev/null 2>&1 || {
+    echo "review_codex_cancel_unconfirmed is not defined; every row below would pass vacuously" >&2
+    return 1
+  }
+  local d
+  d="$(cancel_unconfirmed_fixture)"
+  run review_codex_cancel_unconfirmed "$d" job-1 "$TEST_DIR/root"
+  [ "$status" -ne 0 ] || {
+    echo "a call missing the cwd must be refused" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qF 'cwd' || {
+    echo "the refusal must name what is missing; got: $output" >&2
+    return 1
+  }
+}
+
+@test "review_codex_cancel_unconfirmed quarantines before it records the outcome" {
+  source "$LIB"
+  codex_env
+  local d
+  d="$(cancel_unconfirmed_fixture)"
+
+  run review_codex_cancel_unconfirmed "$d" job-live "$TEST_DIR/root" "$FAKE_REPO"
+  # Non-zero: an unconfirmed cancel is a failure outcome, not a success.
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF 'failed codex-cancel-unconfirmed job-live' || {
+    echo "the outcome line is missing; got: $output" >&2
+    return 1
+  }
+  # The half that never existed.
+  [ -f "$d/quarantine" ] || {
+    echo "the round dir was NOT quarantined — this is defect 10" >&2
+    return 1
+  }
+  [ "$(_review_quarantine_field "$d" outcome)" = "codex-cancel-unconfirmed" ]
+  [ "$(_review_quarantine_field "$d" mode)" = "codex-plugin" ]
+}
+
+@test "review_codex_cancel_unconfirmed passes all six positionals, the last being the launch cwd" {
+  source "$LIB"
+  codex_env
+  local d
+  d="$(cancel_unconfirmed_fixture)"
+  mkdir -p "$TEST_DIR/launch-cwd"
+
+  review_codex_cancel_unconfirmed "$d" job-cwd "$TEST_DIR/root" "$TEST_DIR/launch-cwd" >/dev/null 2>&1 || true
+  # AC3a records a cwd and retains a cwd-less block FOREVER, so a production
+  # writer that omitted it would make every real quarantine permanently
+  # unresolvable — silently, because retention is the safe direction.
+  [ "$(_review_quarantine_field "$d" cwd)" = "$(cd "$TEST_DIR/launch-cwd" && pwd -P)" ] || {
+    echo "the launch cwd was not recorded; got: '$(_review_quarantine_field "$d" cwd)'" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  }
+  [ -n "$(_review_quarantine_field "$d" root)" ]
+}
+
+@test "a failed quarantine write prints failed codex-quarantine-failed, not failed codex-cancel-unconfirmed" {
+  source "$LIB"
+  codex_env
+  local d
+  d="$(cancel_unconfirmed_fixture)"
+  # The quarantine write cannot succeed: the dir is not writable.
+  chmod 0500 "$d"
+  run review_codex_cancel_unconfirmed "$d" job-fail "$TEST_DIR/root" "$FAKE_REPO"
+  chmod 0700 "$d"
+
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qF 'failed codex-quarantine-failed job-fail' || {
+    echo "the failed-write outcome token is missing; got: $output" >&2
+    return 1
+  }
+  # It must NOT fall through: the two are different operator situations, and
+  # only the second means "the paths are being kept for you".
+  if printf '%s\n' "$output" | grep -qF 'failed codex-cancel-unconfirmed'; then
+    echo "a failed write must not also claim the paths were quarantined:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  fi
+}
+
+@test "the failed-write diagnostic names both the round dir and the job id on stderr" {
+  source "$LIB"
+  codex_env
+  local d err
+  d="$(cancel_unconfirmed_fixture)"
+  err="$TEST_DIR/cu.err"
+  chmod 0500 "$d"
+  review_codex_cancel_unconfirmed "$d" job-diag "$TEST_DIR/root" "$FAKE_REPO" >/dev/null 2>"$err" || true
+  chmod 0700 "$d"
+
+  # Captured SEPARATELY, not via $output: bats merges stderr into $output, so
+  # an $output assertion cannot tell which stream carried it — and the outcome
+  # token belongs on stdout while the diagnostic belongs on stderr.
+  grep -qF -- "$d" "$err" || {
+    echo "the stderr diagnostic does not name the round dir:" >&2
+    cat "$err" >&2
+    return 1
+  }
+  grep -qF 'job-diag' "$err" || {
+    echo "the stderr diagnostic does not name the job id:" >&2
+    cat "$err" >&2
+    return 1
+  }
+}
+
+@test "codex-quarantine-failed is registered in REVIEW_FAILURE_REASONS" {
+  source "$LIB"
+  # The scan runs in BOTH directions: every reason the libs emit must be
+  # registered, and every registered reason must be emitted somewhere. A
+  # reason that is emitted but unregistered cannot be told from a typo.
+  review_failure_reason_known codex-quarantine-failed || {
+    echo "codex-quarantine-failed is not in REVIEW_FAILURE_REASONS:" >&2
+    printf '%s\n' "$REVIEW_FAILURE_REASONS" >&2
+    return 1
+  }
+  # ...and the quorum layer must treat it as non-counting, like its siblings.
+  [ "$(review_attestation_outcome "failed codex-quarantine-failed job-x" 2>/dev/null || true)" != "approve" ]
+}

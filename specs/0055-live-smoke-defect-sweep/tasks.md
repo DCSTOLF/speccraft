@@ -89,15 +89,18 @@ wrong home.
 
 ## AC3b — an unconfirmed Codex cancel quarantines in production
 
-- [ ] T11 — RED: the helper, including the failed-write outcome (AC3b)
-  - red observed: the function does not exist; `codex-quarantine-failed` is not in the table at `review.lib.sh:344`.
+- [x] T11 — RED: the helper, including the failed-write outcome (AC3b)
+  - red observed: the function does not exist; `codex-quarantine-failed` is not in the table at `review.lib.sh:344`. All six new rows red; rows 110/112/113 red at **status 127**, `command not found` — exactly the shape row 109's explicit `command -v` guard exists to make legible rather than letting it pass for a named-error assertion.
   - the existence row comes **first** and uses `command -v`, because a `command not found` otherwise satisfies a named-error row.
   - the failed-write row asserts the cancel-unconfirmed token is **absent** from stdout — no fall-through.
   done: $ grep -qF '@test "review_codex_cancel_unconfirmed exists and takes four positionals"' tests/hooks/spec-review-codex.bats && grep -qF '@test "review_codex_cancel_unconfirmed quarantines before it records the outcome"' tests/hooks/spec-review-codex.bats && grep -qF '@test "a failed quarantine write prints failed codex-quarantine-failed, not failed codex-cancel-unconfirmed"' tests/hooks/spec-review-codex.bats && grep -qF '@test "the failed-write diagnostic names both the round dir and the job id on stderr"' tests/hooks/spec-review-codex.bats && grep -qF '@test "codex-quarantine-failed is registered in REVIEW_FAILURE_REASONS"' tests/hooks/spec-review-codex.bats
 
-- [ ] T12 — GREEN: `review_codex_cancel_unconfirmed` + the new token, in ONE commit (AC3b)
+- [x] T12 — GREEN: `review_codex_cancel_unconfirmed` + the new token, in ONE commit (AC3b)
   - the lifecycle scan runs in **both** directions (`spec-review-round-lifecycle.bats:577` and `:659`), so splitting the helper from the registration reds one row or the other.
   - signature `review_codex_cancel_unconfirmed <round-dir> <job-id> <companion-root> <cwd>`; it calls `review_round_quarantine` with **all six** positionals, then prints and returns non-zero.
+  - green: codex 114 ok + lifecycle 46 ok = **160 ok / 0 not ok**; full suite **1122 ok / 0 not ok / 2 skip**.
+  - the no-fall-through prohibition was **mutation-tested**, not assumed: dropping the `return 1` after the `failed codex-quarantine-failed` printf in a mutant copy makes the function emit **both** outcome lines, so row 112 is load-bearing rather than vacuously green.
+  - verified under **zsh** as well as bash — rc 1, one outcome line, and a record carrying both `root` and `cwd`. The helper is the first production caller of AC3a's six-positional writer, so an argument-order slip here would have produced a permanently unresolvable block in the safe direction, i.e. silently.
   done: $ grep -q '^review_codex_cancel_unconfirmed()' commands/spec/review-codex.lib.sh && grep -qF 'failed codex-quarantine-failed' commands/spec/review-codex.lib.sh && grep -qF 'codex-quarantine-failed' commands/spec/review.lib.sh && test "$(grep -c 'codex-cancel-unconfirmed codex-plugin' commands/spec/review-codex.lib.sh)" -eq 1 && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-round-lifecycle.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0
 
 - [ ] T13 — RED: it is the SOLE producer of the cancel-unconfirmed line (AC3b)

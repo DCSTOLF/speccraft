@@ -868,6 +868,63 @@ review_codex_job_cancel() {
   return 1
 }
 
+# review_codex_cancel_unconfirmed <round-dir> <job-id> <companion-root> <cwd>
+# — record an unconfirmed cancel AND quarantine the round dir, in one function
+# that cannot do the first without the second.
+#
+# The symmetric counterpart of `review_subagent_stop_failed`. Both outcomes
+# leave a reviewer that MIGHT STILL BE RUNNING, so both must keep the payload
+# and the output path: they are what an operator needs to finish the turn by
+# hand. The subagent side had this from the start; the codex side had only the
+# outcome line, and `skills/aux-agents/SKILL.md` documented the quarantine that
+# nothing performed. The consequence was not cosmetic — `review_round_sweep`
+# saw an ordinary lease-expired dir and reclaimed it, deleting the payload of a
+# turn that by this very token's definition may still be writing.
+#
+# QUARANTINE FIRST, then record. A record written before the dir was protected
+# would tell the operator the paths are being kept at a moment when they are
+# not.
+#
+# All six positionals go to the writer, the last being the LAUNCH cwd. AC3a
+# retains a cwd-less block forever (it cannot be probed and must not be
+# guessed), so a production writer that omitted it would make every real
+# quarantine permanently unresolvable — silently, because retention is the safe
+# direction.
+review_codex_cancel_unconfirmed() {
+  local dir="${1:-}" job_id="${2:-}" root="${3:-}" cwd="${4:-}"
+  [ -n "$dir" ] && [ -d "$dir" ] || {
+    review_error "review_codex_cancel_unconfirmed: round dir not found: '${dir:-}'"
+    return 2
+  }
+  [ -n "$job_id" ] || {
+    review_error "review_codex_cancel_unconfirmed: job id required"
+    return 2
+  }
+  [ -n "$root" ] || {
+    review_error "review_codex_cancel_unconfirmed: companion root required — the resolving probe must go to the install that ran the job"
+    return 2
+  }
+  [ -n "$cwd" ] || {
+    review_error "review_codex_cancel_unconfirmed: job-store cwd required — without it the quarantine block can never be resolved and the dir is retained forever"
+    return 2
+  }
+
+  # A FAILED quarantine write is its own named outcome, not a degraded success.
+  # It must NOT fall through to the cancel-unconfirmed line: the two are
+  # different operator situations, and only the second one means "the paths are
+  # being kept for you". Stating only the prohibition is what AC9a got wrong,
+  # so the consequent is explicit — a distinct token the quorum layer already
+  # treats as non-counting, a diagnostic naming the dir and the job, non-zero.
+  if ! review_round_quarantine "$dir" "$job_id" codex-cancel-unconfirmed codex-plugin "$root" "$cwd"; then
+    review_error "review_codex_cancel_unconfirmed: could not quarantine '$dir' for job '$job_id' — the payload and output path are NOT protected and a later sweep may reclaim them; finish or confirm job '$job_id' by hand"
+    printf 'failed codex-quarantine-failed %s\n' "$job_id"
+    return 1
+  fi
+
+  printf 'failed codex-cancel-unconfirmed %s\n' "$job_id"
+  return 1
+}
+
 # ---------------------------------------------------------------------------
 # AC11 / AC13 — the mode router and the unavailable diagnostic.
 # ---------------------------------------------------------------------------
