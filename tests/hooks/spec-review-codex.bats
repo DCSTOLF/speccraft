@@ -2480,49 +2480,79 @@ cancel_unconfirmed_fixture() {
   review_round_dir_create spec 0055 600
 }
 
-# block_quarantine_write <round-dir> — make the quarantine write fail, as any
-# uid, on any userland. Echoes nothing; the caller releases it with
-# `unblock_quarantine_write`.
+# block_quarantine_write — make `review_round_quarantine` fail, through the
+# PACKAGE'S OWN SEAM: the function is overridden for the duration of the row.
+# `assert_quarantine_was_attempted` then proves the override was really reached.
 #
-# `conventions.md:163-185` forbids injecting with permission bits (a no-op
-# under root) and names this technique instead: pre-create the writer's target
-# as a DIRECTORY, so `>>` fails `EISDIR` whoever runs it. The target name
-# `.quarantine.tmp.$$` is an implementation dependency on
-# `review_round_quarantine` (review-round.lib.sh:610), declared here rather
-# than left implicit. `$$` is the original shell's pid and bash preserves it
-# through `run`'s fork, so the test and the function agree on the path.
+# `conventions.md:163-185` says to reuse the package's seam and keep the
+# injection uid-independent, and forbids permission bits (a no-op under root).
+# A shell function override is that seam here: it is uid-independent by
+# construction, needs no filesystem trick, and — the part that matters — tests
+# the contract these two rows are actually about, which is the CALLER's
+# behaviour when the quarantine write fails. `review_round_quarantine`'s own
+# failure paths belong to, and are exercised by, the round-dir suite.
 #
-# ⚠ THE DIRECTORY MUST BE NON-EMPTY, and that is the whole reason this is a
-# helper. The writer opens with an UNGUARDED `rm -f "$tmp"` to clear a stale
-# temp (review-round.lib.sh:611). GNU `rm -f` refuses a directory, so an empty
-# one survived and the injection bit — but on the macOS runner it did not:
-# CI run 48601870091 failed these two rows at their `rmdir` CLEANUP line with
-# ENOENT, i.e. the injected path was already gone, and by elimination `rm -f`
-# is the only statement in the chain that can remove it. BSD `rm -f` rmdir's an
-# empty directory where GNU declines.
+# ⚠ TWO EARLIER ATTEMPTS AT A FILESYSTEM INJECTION BOTH FAILED ON macOS ONLY,
+# and the second failure is why this is a seam. The convention also names a
+# filesystem technique — pre-create the write target as a DIRECTORY so the
+# append fails `EISDIR` as any uid — and that requires knowing the writer's
+# private temp name, `$dir/.quarantine.tmp.$$` (review-round.lib.sh:610):
 #
-# A non-empty directory closes that difference without depending on which
-# userland does what: NO `rm -f` can remove one (ENOTEMPTY), and `>>` still
-# fails EISDIR on it. Verified both ways before being relied on here.
+#   1. an EMPTY directory there was gone by the row's cleanup line on macOS
+#      (run 48601870091). The hypothesis was the writer's unguarded
+#      `rm -f "$tmp"` at review-round.lib.sh:611 — GNU `rm -f` refuses a
+#      directory, so perhaps BSD `rm -f` rmdir's an empty one.
+#   2. a NON-EMPTY directory, which NO `rm -f` can remove (ENOTEMPTY) on any
+#      userland, was ALSO removed on macOS (run 48613342883) — so that
+#      hypothesis was wrong and the remover is STILL UNIDENTIFIED. What ruled
+#      out the obvious suspects: `$$` cannot differ, because one of the two
+#      rows calls the function directly with no `run` fork; a symlinked
+#      `TMPDIR` reproducing the macOS `/var/folders` shape does not reproduce
+#      it; and there is no `rm -r` anywhere in the call chain.
+#
+# The honest conclusion is not a third guess at the platform. It is that a test
+# depending on a private temp-file name inside the code under test was the
+# defect — the coupling is what made the row platform-sensitive at all. The
+# seam removes the dependency entirely, so neither the unexplained macOS
+# behaviour nor any future change to that temp name can red this row. The
+# unexplained removal is recorded as a deferred observation rather than written
+# up as a cause that has not been established.
 block_quarantine_write() {
-  mkdir -p "$1/.quarantine.tmp.$$/occupant"
-}
-
-# unblock_quarantine_write <round-dir> — release the block and PROVE it was
-# still in force. A row whose injection has been silently removed would
-# otherwise see the write succeed and fail on its outcome-token assertion with
-# a mystifying diagnostic; this names the real cause. `rm -rf`, not `rmdir`:
-# the cleanup must not itself fail on a platform difference.
-unblock_quarantine_write() {
-  local held=1
-  [ -d "$1/.quarantine.tmp.$$" ] || held=0
-  rm -rf "$1/.quarantine.tmp.$$"
-  [ "$held" -eq 1 ] || {
-    echo "the EISDIR injection at $1/.quarantine.tmp.$$ was removed during the" >&2
-    echo "call, so the quarantine write was never actually blocked and this row" >&2
-    echo "proved nothing. See block_quarantine_write's note on BSD rm -f." >&2
+  QUARANTINE_STUB_MARKER="$TEST_DIR/quarantine-stub-args"
+  rm -f "$QUARANTINE_STUB_MARKER"
+  review_round_quarantine() {
+    # The arguments are recorded, not just the fact of the call: a caller that
+    # reached the seam with the wrong positionals would otherwise look correct.
+    printf '%s\n' "$*" > "$QUARANTINE_STUB_MARKER"
     return 1
   }
+}
+
+# assert_quarantine_was_attempted — the override was reached, with the six
+# positionals the production call site must pass.
+#
+# Without this the row has a silent-pass direction: if the function were
+# renamed, the override would define a dead name, the REAL quarantine would
+# succeed, and the row would fail on its outcome-token assertion with a
+# diagnostic pointing at the wrong thing. This names the real cause instead.
+assert_quarantine_was_attempted() {
+  [ -f "$QUARANTINE_STUB_MARKER" ] || {
+    echo "review_round_quarantine was never called, so the failure path under" >&2
+    echo "test was never entered and this row proved nothing. Either the caller" >&2
+    echo "no longer quarantines, or the function was renamed and the override" >&2
+    echo "in block_quarantine_write now defines a dead name." >&2
+    return 1
+  }
+  local args; args="$(cat "$QUARANTINE_STUB_MARKER")"
+  case "$args" in
+    *" codex-cancel-unconfirmed codex-plugin "*) : ;;
+    *)
+      echo "the quarantine was attempted with unexpected arguments: $args" >&2
+      echo "expected the outcome and mode positionals to be" >&2
+      echo "'codex-cancel-unconfirmed codex-plugin'" >&2
+      return 1
+      ;;
+  esac
 }
 
 @test "review_codex_cancel_unconfirmed exists and takes four positionals" {
@@ -2596,9 +2626,9 @@ unblock_quarantine_write() {
   d="$(cancel_unconfirmed_fixture)"
   # The quarantine write cannot succeed, injected UID-INDEPENDENTLY — see
   # block_quarantine_write for the technique and why it is not `chmod 0500`.
-  block_quarantine_write "$d"
+  block_quarantine_write
   run review_codex_cancel_unconfirmed "$d" job-fail "$TEST_DIR/root" "$FAKE_REPO"
-  unblock_quarantine_write "$d"
+  assert_quarantine_was_attempted
 
   [ "$status" -ne 0 ]
   printf '%s\n' "$output" | grep -qF 'failed codex-quarantine-failed job-fail' || {
@@ -2621,9 +2651,9 @@ unblock_quarantine_write() {
   d="$(cancel_unconfirmed_fixture)"
   err="$TEST_DIR/cu.err"
   # Same uid-independent injection as the row above — see its note.
-  block_quarantine_write "$d"
+  block_quarantine_write
   review_codex_cancel_unconfirmed "$d" job-diag "$TEST_DIR/root" "$FAKE_REPO" >/dev/null 2>"$err" || true
-  unblock_quarantine_write "$d"
+  assert_quarantine_was_attempted
 
   # Captured SEPARATELY, not via $output: bats merges stderr into $output, so
   # an $output assertion cannot tell which stream carried it — and the outcome
