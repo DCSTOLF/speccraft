@@ -256,6 +256,15 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
   - green: **1164 ok / 0 not ok / 2 skip**.
   done: $ o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-code.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && grep -qF 'thirteen `failed <reason>` tokens' specs/domains/spec-lifecycle.md && grep -qF 'codex-quarantine-failed' specs/domains/spec-lifecycle.md && grep -qF 'job-store `cwd`' specs/domains/spec-lifecycle.md
 
+- [x] T46 — the floor file needed git history CI does not have
+  - [x] T46.a — **run 48609309686 failed on BOTH Linux and macOS**, and the floor file had never passed on CI at all: it landed in `019ab6c`, after the last run whose Linux leg was green. `git -C "$PLUGIN_DIR" show 19317e5:…` died with `fatal: invalid object name '19317e5'`, because every job uses `actions/checkout@v4` at its default **`fetch-depth: 1`** and the baseline is a historical object. The pipeline's status then became `grep`'s, so the row red-ed with a diagnostic saying nothing about the property under test.
+  - [x] T46.b — the row now **SKIPS with a stated reason**, checked with `git cat-file -e` so the skip is a decision rather than a side effect of a broken pipeline. Same reasoning as the live-corpus arm's archive-absent skip. What the row provides is a CONTROL over a spec-local gate; the gate itself is T23's `done:` predicate, which runs at close in a full checkout. On a shallow clone the control is unavailable and says so — failing instead reds every CI run for a reason unrelated to the code.
+  - [x] T46.c — deepening the checkout was the other option and is **deliberately not taken**: a suite that needs git history to pass is a worse dependency than a row that states when it cannot run. The sha is now named ONCE (`BASE_COMMIT` in `setup()`).
+  - [x] T46.d — the whole suite audited for this class: **exactly one** row depended on a git object by sha.
+  - verified by REPRODUCING the CI condition rather than reasoning about it: a real `git clone --depth 1 file://…` plus the working tree's uncommitted files and `bin/` mirrored in. Pre-fix that clone reds the row with the CI diagnostic verbatim; post-fix the row skips with its stated reason and the full suite is **1164 ok / 0 not ok / 3 skip**. In a full checkout the row still runs for real.
+  - ⚠ the **second** CI-only failure in this spec after T43, from the same root cause class: a local checkout is one platform AND one checkout depth. Both were invisible to 1164 green local rows.
+  done: $ grep -q 'BASE_COMMIT="19317e5"' tests/hooks/spec-review-payload-floor.bats && grep -qF 'cat-file -e "${BASE_COMMIT}^{commit}"' tests/hooks/spec-review-payload-floor.bats && test "$(grep -c 'show 19317e5:' tests/hooks/spec-review-payload-floor.bats)" -eq 0 && test "$(grep -rlc 'git -C .* show [0-9a-f]\{7\}:' tests/hooks/ 2>/dev/null | grep -c .)" -eq 0
+
 ## AC7 — every hook command is space-safe
 
 - [ ] T26 — RED: new `tests/hooks/hooks-json-quoting.bats` (AC7)

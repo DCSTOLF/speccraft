@@ -27,6 +27,9 @@ setup() {
   PLUGIN_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   LIB="$PLUGIN_DIR/commands/spec/review.lib.sh"
   ARM="$PLUGIN_DIR/tests/hooks/spec-review-payload.bats"
+  # The AC9 name baseline, named ONCE. It is a historical object, which is why
+  # the row that reads it has to check for its presence first — see there.
+  BASE_COMMIT="19317e5"
   export PATH="$PLUGIN_DIR/bin:$PATH"
   TEST_DIR="$(mktemp -d)"
 }
@@ -215,6 +218,29 @@ live_arm_block() {
 
 @test "the test-name row bites when the old argv name is restored" {
   local arm t_old base differing names
+  # THE BASELINE IS A HISTORICAL OBJECT, and CI does not have it. Every job uses
+  # `actions/checkout@v4` at its default `fetch-depth: 1`, so the commit is
+  # simply absent on the runner: `git show` dies with "invalid object name", the
+  # pipeline's status becomes grep's, and the row reds with a diagnostic that
+  # says nothing whatever about the property under test. That is exactly how it
+  # failed on run 48609309686 — Linux AND macOS — while passing locally.
+  #
+  # SKIP with a stated reason rather than fail, and the reasoning is the same as
+  # the live-corpus arm's archive-absent skip. What this row provides is a
+  # CONTROL over a spec-local gate, and the gate itself is T23's `done:`
+  # predicate, which runs at close time in a full checkout. On a shallow clone
+  # the control is unavailable; reporting that honestly costs the control there
+  # and nothing else, whereas failing reds every CI run for a reason unrelated
+  # to the code. Deepening the checkout for one row is the other option and is
+  # deliberately not taken: a suite that needs git history to pass is a worse
+  # dependency than a row that states when it cannot run.
+  #
+  # Checked with `cat-file -e` rather than by letting `git show` fail, so the
+  # skip is a decision this row makes rather than a side effect of a broken
+  # pipeline.
+  git -C "$PLUGIN_DIR" cat-file -e "${BASE_COMMIT}^{commit}" 2>/dev/null || {
+    skip "the $BASE_COMMIT name baseline is absent (shallow checkout: actions/checkout defaults to fetch-depth 1)"
+  }
   arm="$(arm_copy)"
   t_old='@test "the live .speccraft plus the largest archived spec composes under the argv limit while a full paste exceeds it by more than 2x" {'
 
@@ -250,7 +276,7 @@ live_arm_block() {
   }
 
   base="$TEST_DIR/base-names.txt"
-  git -C "$PLUGIN_DIR" show 19317e5:tests/hooks/spec-review-payload.bats \
+  git -C "$PLUGIN_DIR" show "$BASE_COMMIT:tests/hooks/spec-review-payload.bats" \
     | grep '^@test' > "$base"
   differing="$(grep '^@test' "$arm" | grep -Fxv -f "$base" | wc -l | tr -d ' ')"
   # A true revert restores the baseline EXACTLY. Asserting 0 rather than merely
