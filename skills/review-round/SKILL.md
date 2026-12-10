@@ -135,7 +135,14 @@ MODE="$(review_agent_mode .speccraft/agents.toml "$agent")"
 
 ```bash
 review_dispatch_agent .speccraft/agents.toml "$agent" "$ROUND_DIR/$agent.payload" \
-  > "$ROUND_DIR/$agent.out"
+  > "$ROUND_DIR/$agent.out" || true
+# Route a STRUCTURED dispatch failure into $OUTCOMES through the ONE helper
+# both this runbook and every command body call, so they cannot drift on it.
+# Returns 0 only when it recorded something; then SKIP attestation for this
+# agent, which would otherwise file a second, derived record for the same
+# reviewer.
+review_record_dispatch_outcome "$agent" "$ROUND_DIR/$agent.out" "$OUTCOMES" \
+  && RECORDED=1 || RECORDED=0
 ```
 
 The transport comes from the registry's `input`; `acp` always goes by `acp`.
@@ -147,7 +154,14 @@ background job, polls it, collects the result and classifies it:
 
 ```bash
 review_dispatch_agent .speccraft/agents.toml "$agent" "$ROUND_DIR/$agent.payload" \
-  > "$ROUND_DIR/$agent.out"
+  > "$ROUND_DIR/$agent.out" || true
+# Route a STRUCTURED dispatch failure into $OUTCOMES through the ONE helper
+# both this runbook and every command body call, so they cannot drift on it.
+# Returns 0 only when it recorded something; then SKIP attestation for this
+# agent, which would otherwise file a second, derived record for the same
+# reviewer.
+review_record_dispatch_outcome "$agent" "$ROUND_DIR/$agent.out" "$OUTCOMES" \
+  && RECORDED=1 || RECORDED=0
 ```
 
 An unavailable plugin records `failed codex-plugin-unavailable <reason>` and
@@ -445,7 +459,7 @@ at all. An unrecognised kind is a named error rather than a fall-through to
 Finally, clean up:
 
 ```bash
-if grep -q 'codex-quarantine-failed' "$OUTCOMES"; then
+if grep -qE '^[^ ]+ failed codex-quarantine-failed( |$)' "$OUTCOMES"; then
   echo "round dir retained: a quarantine write FAILED, so the dir is NOT protected; finish or confirm the named job by hand"
 elif review_round_all_terminal "$ROUND_DIR"; then
   review_round_cleanup "$ROUND_DIR"

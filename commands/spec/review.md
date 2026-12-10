@@ -162,8 +162,12 @@ rather than re-deriving a per-command variant.
      # gate reads $OUTCOMES — and on this token the round must NOT delete the
      # round dir. The dir is unprotected (the quarantine write is what failed),
      # so the one thing still available is to not reach the `rm -rf`.
-     if grep -q 'codex-quarantine-failed' "$ROUND_DIR/$agent.out"; then
-       printf '%s failed codex-quarantine-failed\n' "$agent" >> "$OUTCOMES"
+     #
+     # Through the shared helper, never an inline grep here. An inline copy is
+     # what let the runbook and this body disagree in the first place, and an
+     # unanchored one fires on any reviewer that merely QUOTES the token.
+     if review_record_dispatch_outcome "$agent" "$ROUND_DIR/$agent.out" "$OUTCOMES"; then
+       continue              # recorded; attestation would file a second record
      fi
    done
    ```

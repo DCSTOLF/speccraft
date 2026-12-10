@@ -905,13 +905,33 @@ review_codex_job_cancel() {
 # direction.
 review_codex_cancel_unconfirmed() {
   local dir="${1:-}" job_id="${2:-}" root="${3:-}" cwd="${4:-}"
-  [ -n "$dir" ] && [ -d "$dir" ] || {
-    review_error "review_codex_cancel_unconfirmed: round dir not found: '${dir:-}'"
-    return 2
-  }
+
+  # THE JOB ID IS CHECKED FIRST, and the ordering is the fix for a defect the
+  # scoped review round found: a missing round dir used to return 2 with no
+  # stdout, the dispatch swallowed that with `|| true`, and the round recorded
+  # NOTHING about a reviewer that may still be running — the collect step filed
+  # a generic `attestation-failed` instead. The dir CAN legitimately be gone:
+  # the liveness check runs only before the launch, and a job may run as long
+  # as the round's lease (both default to 600 s), so a sweep can reclaim it
+  # first.
+  #
+  # So: with a job id in hand there is always exactly ONE named outcome. A
+  # vanished dir is `codex-quarantine-failed` — nothing is protected, which is
+  # precisely what that token means — and never the cancel-unconfirmed line,
+  # which promises the paths are being kept.
+  #
+  # Without a job id it stays a silent caller error. That asymmetry is
+  # deliberate: there is nothing actionable to print, and turning every
+  # programming mistake into a round outcome would invent reviewer failures
+  # out of orchestrator bugs.
   [ -n "$job_id" ] || {
     review_error "review_codex_cancel_unconfirmed: job id required"
     return 2
+  }
+  [ -n "$dir" ] && [ -d "$dir" ] || {
+    review_error "review_codex_cancel_unconfirmed: round dir not found: '${dir:-}' — nothing is protected for job '$job_id'; finish or confirm it by hand"
+    printf 'failed codex-quarantine-failed %s\n' "$job_id"
+    return 1
   }
   [ -n "$root" ] || {
     review_error "review_codex_cancel_unconfirmed: companion root required — the resolving probe must go to the install that ran the job"

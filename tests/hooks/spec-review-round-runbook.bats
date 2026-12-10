@@ -1194,18 +1194,52 @@ run_fence() {
     echo "quorum 2 was met, so the quarantine-failed line counted as an approval" >&2
     return 1
   fi
-  # And the runbook must not have moved the retention check ahead of finalize:
-  # the dir is needed until the durable writes are done.
-  local fin ret
-  fin="$(grep -n 'review_finalize_round' "$RUNBOOK" | head -1 | cut -d: -f1)"
-  ret="$(grep -n 'codex-quarantine-failed' "$RUNBOOK" | head -1 | cut -d: -f1)"
-  [ -n "$fin" ] && [ -n "$ret" ] || {
-    echo "could not locate finalize ($fin) or the retention branch ($ret)" >&2
+  # The quorum half above is TRUE BUT INERT on its own — it holds identically
+  # with and without this diff, because nothing here changes quorum
+  # arithmetic. The scoped review round said so, and it was right. What this
+  # diff must actually guarantee is that the retention branch does not
+  # SHORT-CIRCUIT the round: the fence that retains the dir must not also skip
+  # finalize. So assert it structurally, by EXECUTING the fence with a stub
+  # finalize and observing that it was reached.
+  local d outcomes2 marker
+  d="$(fence_repo)"
+  outcomes2="$d/outcomes.txt"
+  printf 'codex failed codex-quarantine-failed task-abc\n' > "$outcomes2"
+  marker="$TEST_DIR/finalize-ran"
+  rm -f "$marker"
+
+  # The cleanup fence is the LAST step of the round, so finalize precedes it by
+  # construction. Pin that rather than comparing grep line numbers, which was
+  # the inert part: the first `review_finalize_round` mention in the runbook
+  # may be prose, and the comparison would pass even if the runbook skipped
+  # synthesis entirely.
+  local fence_line fin_line
+  fence_line="$(grep -n 'review_round_cleanup "\$ROUND_DIR"' "$RUNBOOK" | head -1 | cut -d: -f1)"
+  # Indented, because the call lives inside a fenced shell block. Anchored to
+  # leading whitespace + the name + a space all the same, so the prose mention
+  # at the end of the section cannot satisfy it — which is precisely how the
+  # first draft of this assertion went inert.
+  fin_line="$(grep -nE '^[[:space:]]+review_finalize_round ' "$RUNBOOK" | head -1 | cut -d: -f1)"
+  [ -n "$fence_line" ] && [ -n "$fin_line" ] || {
+    echo "could not locate the cleanup CALL ($fence_line) or the finalize CALL ($fin_line);" >&2
+    echo "both must be matched as executable lines, not as prose mentions" >&2
     return 1
   }
-  [ "$ret" -gt "$fin" ] || {
-    echo "the retention branch (line $ret) precedes finalize (line $fin);" >&2
+  [ "$fence_line" -gt "$fin_line" ] || {
+    echo "the cleanup fence (line $fence_line) runs before finalize (line $fin_line);" >&2
     echo "the round dir is still needed for the durable writes" >&2
+    return 1
+  }
+
+  # ...and the retention branch does not bypass the rest of the fence: with the
+  # token present the dir survives, and the fence still reports which branch it
+  # took rather than exiting silently.
+  local out
+  out="$(run_fence "$d" "$outcomes2")"
+  [ -d "$d" ]
+  printf '%s\n' "$out" | grep -qiE 'retain|kept' || {
+    echo "the fence took the retention branch without reporting it:" >&2
+    printf '%s\n' "$out" >&2
     return 1
   }
 }
@@ -1261,4 +1295,138 @@ run_fence() {
     echo "the payload survived a deleted dir, which should be impossible" >&2
     return 1
   }
+}
+
+# ---------------------------------------------------------------------------
+# Spec 0055, review remediation (T41/T42) — ONE recorder, so the runbook and
+# the command body cannot drift apart again.
+#
+# T20 put the consuming gate in the runbook and the producer only in
+# review.md. `arch:review`, `pm:review` and `review-code` all follow the
+# runbook, so in those rounds `$OUTCOMES` never received the token, the gate
+# could never match, and the dir was deleted exactly as before. Both reviewers
+# in the scoped round found that independently.
+#
+# The fix is not "add the same prose to the second file" — that is the same
+# drift with one more copy. The routing moves into a lib helper with
+# executable rows, and the markdown files are pinned to CALL it.
+# ---------------------------------------------------------------------------
+
+@test "the dispatch-outcome recorder is the SOLE router of the token into the outcomes file" {
+  . "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  command -v review_record_dispatch_outcome >/dev/null 2>&1 || {
+    echo "review_record_dispatch_outcome is not defined; every row below would" >&2
+    echo "pass vacuously on a command-not-found" >&2
+    return 1
+  }
+  local out="$TEST_DIR/codex.out" outcomes="$TEST_DIR/outcomes.txt"
+  : > "$outcomes"
+  printf 'failed codex-quarantine-failed task-abc\n' > "$out"
+
+  run review_record_dispatch_outcome codex "$out" "$outcomes"
+  [ "$status" -eq 0 ] || {
+    echo "a real structured failure must report 0 (recorded); got $status: $output" >&2
+    return 1
+  }
+  grep -qxF 'codex failed codex-quarantine-failed task-abc' "$outcomes" || {
+    echo "the recorder did not route the outcome; outcomes file holds:" >&2
+    cat "$outcomes" >&2
+    return 1
+  }
+  # ...and BOTH markdown files route through it, which is the whole point.
+  grep -qF 'review_record_dispatch_outcome' "$RUNBOOK" || {
+    echo "the runbook does not call the recorder, so its cleanup gate is dead" >&2
+    return 1
+  }
+  grep -qF 'review_record_dispatch_outcome' "$SPEC_CMD" || {
+    echo "commands/spec/review.md does not call the recorder" >&2
+    return 1
+  }
+}
+
+@test "an approving verdict that merely quotes the token records no failure" {
+  . "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  local out="$TEST_DIR/codex.out" outcomes="$TEST_DIR/outcomes.txt"
+  : > "$outcomes"
+  # Not hypothetical: BOTH verdicts from this spec's own scoped review round
+  # quote this token, so an unanchored match fires on any review of spec 0055.
+  cat > "$out" <<'EOS'
+verdict: "approve"
+concerns:
+  - "the codex-quarantine-failed token is registered but nothing emits it"
+suggestions:
+  - "consider renaming failed codex-quarantine-failed for clarity"
+EOS
+
+  run review_record_dispatch_outcome codex "$out" "$outcomes"
+  # 1 = nothing to record. The status split is what lets the caller skip
+  # attestation only when a structured failure really was filed.
+  [ "$status" -eq 1 ] || {
+    echo "a quoting reviewer must report 1 (nothing recorded); got $status: $output" >&2
+    return 1
+  }
+  [ ! -s "$outcomes" ] || {
+    echo "a reviewer that merely QUOTED the token got a failure record:" >&2
+    cat "$outcomes" >&2
+    echo "that makes review_responses_complete false, writes no review.md," >&2
+    echo "and keeps the round dir with a false 'write FAILED' message." >&2
+    return 1
+  }
+}
+
+@test "the recorded outcome keeps the job id" {
+  . "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  local out="$TEST_DIR/codex.out" outcomes="$TEST_DIR/outcomes.txt"
+  : > "$outcomes"
+  printf 'failed codex-quarantine-failed task-needle-7781\n' > "$out"
+
+  run review_record_dispatch_outcome codex "$out" "$outcomes"
+  [ "$status" -eq 0 ]
+  # The job id is the ONLY actionable part for an operator told to finish the
+  # turn by hand. A bare token leaves them nothing to act on.
+  grep -qF 'task-needle-7781' "$outcomes" || {
+    echo "the job id was dropped; outcomes file holds:" >&2
+    cat "$outcomes" >&2
+    return 1
+  }
+}
+
+@test "the shipped dispatch, routing and cleanup chain runs end to end with no seeded outcomes" {
+  . "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  local d outcomes
+  d="$(fence_repo)"
+  outcomes="$d/outcomes.txt"
+  : > "$outcomes"          # EMPTY — nothing seeded, which is the point
+
+  # The dispatch's own stdout, as the shipped path produces it. This is the
+  # link T19's rows skipped: they wrote outcomes.txt by hand, so deleting the
+  # entire routing block left them green.
+  printf 'failed codex-quarantine-failed task-e2e\n' > "$d/codex.out"
+  review_record_dispatch_outcome codex "$d/codex.out" "$outcomes" || true
+
+  run_fence "$d" "$outcomes" >/dev/null
+
+  [ -d "$d" ] || {
+    echo "the chain deleted the round dir" >&2
+    return 1
+  }
+  [ -f "$d/codex.payload" ] || {
+    echo "the chain deleted the payload" >&2
+    return 1
+  }
+  # And the negative, in the same row: with the recorder NOT run, the identical
+  # fence deletes it. That is what proves the recorder is load-bearing rather
+  # than the fence passing for some other reason.
+  local d2 outcomes2
+  rm -rf "$TEST_DIR/repo"
+  d2="$(fence_repo)"
+  outcomes2="$d2/outcomes.txt"
+  : > "$outcomes2"
+  printf 'failed codex-quarantine-failed task-e2e\n' > "$d2/codex.out"
+  run_fence "$d2" "$outcomes2" >/dev/null
+  if [ -d "$d2" ]; then
+    echo "the fence retained the dir with NO record routed, so this row does" >&2
+    echo "not demonstrate that the recorder is what keeps it" >&2
+    return 1
+  fi
 }

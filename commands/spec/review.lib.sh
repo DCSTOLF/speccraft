@@ -357,6 +357,66 @@ review_failure_reason_known() {
   return 1
 }
 
+# review_record_dispatch_outcome <agent> <dispatch-out> <outcomes-file> —
+# route a STRUCTURED dispatch failure into the round's outcomes file.
+#
+# Returns 0 when it recorded one, 1 when there was nothing to record, 2 on a
+# caller error. The 0/1 split is what lets a caller skip attestation for that
+# agent: validating a dispatch that never produced a verdict files a second,
+# derived record for the same reviewer.
+#
+# THIS EXISTS BECAUSE THE ALTERNATIVE IS PROSE DUPLICATED PER COMMAND BODY,
+# and that duplication is exactly how spec 0054's runbook and command drifted
+# apart. Spec 0055's own first attempt put the consuming cleanup gate in the
+# runbook and the producing grep in `commands/spec/review.md` alone — so
+# `arch:review`, `pm:review` and `review-code`, which all follow the runbook,
+# had a gate that could never match and deleted the round dir exactly as
+# before. Both reviewers of the scoped diff round found that independently.
+# One helper with executable tests is what makes the mistake unrepeatable
+# rather than merely fixed.
+#
+# ANCHORED to the outcome line, and that is load-bearing. On SUCCESS a
+# dispatch's stdout is the reviewer's verdict text, so an unanchored search
+# fires on a reviewer that merely quotes the token — and every review of this
+# spec does. The cost of a spurious record is not cosmetic: one non-verdict
+# line makes `review_responses_complete` false, so an approving round writes no
+# `review.md`, promotes no status, and retains its round dir behind a false
+# "the quarantine write FAILED" message.
+#
+# The JOB ID is preserved. It is the only actionable part of the record for an
+# operator being told to finish a possibly-live turn by hand.
+#
+# Scoped to `codex-quarantine-failed` on purpose. Every other `failed <token>`
+# is already collected from the dispatch output in the round's collect step;
+# this one is special only because the END-OF-ROUND CLEANUP GATE reads
+# `$OUTCOMES` and must see it before the collect step would have run.
+review_record_dispatch_outcome() {
+  local agent="${1:-}" out="${2:-}" outcomes="${3:-}" line
+  [ -n "$agent" ] || {
+    review_error "review_record_dispatch_outcome: agent required"
+    return 2
+  }
+  [ -n "$out" ] && [ -f "$out" ] || {
+    review_error "review_record_dispatch_outcome: dispatch output not found: '${out:-}'"
+    return 2
+  }
+  [ -n "$outcomes" ] || {
+    review_error "review_record_dispatch_outcome: outcomes file required"
+    return 2
+  }
+
+  # `head -1` rather than `grep -m1`: one bounded match, with no reliance on a
+  # grep extension. The trailing `( |$)` keeps a longer token that merely
+  # starts with this one from matching.
+  line="$(grep -E '^failed codex-quarantine-failed( |$)' "$out" 2>/dev/null | head -1 || true)"
+  [ -n "$line" ] || return 1
+  printf '%s %s\n' "$agent" "$line" >> "$outcomes" || {
+    review_error "review_record_dispatch_outcome: could not append to '$outcomes'"
+    return 2
+  }
+  return 0
+}
+
 # _review_outcome_kind <outcome> — echo "verdict" | "non-verdict"; return 2 and
 # name the token otherwise. An unrecognised outcome must NOT fall through to
 # "non-verdict": a typo would then read as a refusal, quietly making a round

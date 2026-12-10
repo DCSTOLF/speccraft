@@ -275,7 +275,8 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
 
 - [ ] T36 — RED: the changed helper BODIES run under bash AND zsh (AC10)
   - only `spec_new_next_id` needs a `parity_lib` extension — `review.lib.sh` chains the other two libs (`:2111`, `:2386`), so their bodies are already in scope (`plan.md` §5). The extension needs its own self-check row or the new arm passes vacuously.
-  done: $ grep -qF '@test "the parity harness detects a difference in an extra lib too"' tests/hooks/spec-review-shell-parity.bats && grep -qF '@test "spec_new_next_id agrees across shells"' tests/hooks/spec-review-shell-parity.bats && grep -qF '@test "review_round_quarantine agrees across shells"' tests/hooks/spec-review-shell-parity.bats && grep -qF '@test "review_codex_cancel_unconfirmed agrees across shells"' tests/hooks/spec-review-shell-parity.bats && grep -qF 'new.lib.sh' tests/hooks/spec-review-shell-parity.bats
+  - **`_review_codex_round_dir_live` and `review_record_dispatch_outcome` added to the list** after the scoped review round raised the gap. Both already pass a manual zsh exercise, which is explicitly NOT the same as a committed row — the round was right that a transcript in `tasks.md` does not meet AC10.
+  done: $ grep -qF '@test "the parity harness detects a difference in an extra lib too"' tests/hooks/spec-review-shell-parity.bats && grep -qF '@test "spec_new_next_id agrees across shells"' tests/hooks/spec-review-shell-parity.bats && grep -qF '@test "review_round_quarantine agrees across shells"' tests/hooks/spec-review-shell-parity.bats && grep -qF '@test "review_codex_cancel_unconfirmed agrees across shells"' tests/hooks/spec-review-shell-parity.bats && grep -qF '@test "_review_codex_round_dir_live agrees across shells"' tests/hooks/spec-review-shell-parity.bats && grep -qF '@test "review_record_dispatch_outcome agrees across shells"' tests/hooks/spec-review-shell-parity.bats && grep -qF 'new.lib.sh' tests/hooks/spec-review-shell-parity.bats
 
 - [ ] T37 — GREEN: fix whatever zsh exposes (AC10)
   - expect the two recorded classes: unquoted-expansion iteration, and `$RANDOM`/command-substitution reuse. zsh is **required**, never silently skipped.
@@ -300,3 +301,43 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
   - [ ] T40.c — the macOS CI leg green on PR #5
   - **Operator only — no agent may spend credits on a credentialed host.** The predicate proves the observations were *transcribed*, not that they occurred; that residue is irreducible and is the contract 0054's AC26 shipped under.
   done: $ grep -qF 'AC26a live observation' specs/0055-live-smoke-defect-sweep/changelog.md && grep -qF 'claude plugin validate' specs/0055-live-smoke-defect-sweep/changelog.md
+
+## Review remediation — the scoped `review-code` round on the AC3b diff
+
+Round run 2026-12-10 against `git diff ac90a6f...HEAD`, both reviewers `cli`
+(this repo's own `agents.toml` is still the pre-0054 registry), payload
+171,222 B on stdin, both `budget=ok`, both attestations `ok`. **Both returned
+`changes-requested`, and the top two findings were reached independently by
+both** — the strongest signal this repo gets.
+
+`conventions.md`'s "a remediation phase gets its own review round" applies, so
+these are their own RED→GREEN pair rather than edits folded back into T11-T20.
+
+Verified and NOT acted on: codex.err at 221 KB is `codex exec` echoing the
+prompt, not a failure (claude-p flagged it as suspicious — reasonable, wrong);
+the identical `payload_sha256` across both reviewers is CORRECT, because the
+two payloads are byte-identical, so it is not the 0054 false-quorum shape.
+Already scheduled, not missing: zsh parity for the new helpers is **T36**,
+whose predicate already names `review_codex_cancel_unconfirmed agrees across
+shells` — `_review_codex_round_dir_live` is added to that list.
+
+- [x] T41 — RED: seven findings from the round, six of them defects in AC3b's own diff
+  - [x] T41.a — **the runbook's dispatch fence never records the token, so three of four commands keep the defect.** T20 put the consuming gate in `skills/review-round/SKILL.md:448` but the producer only in `commands/spec/review.md`. `arch:review`, `pm:review` and `review-code` all follow the runbook, where `$OUTCOMES` never receives the token — so the gate can never match, `review_round_all_terminal` returns 0, and `review_round_cleanup` deletes the dir exactly as before. **This is the spec-0054 drift class, which T20's own note named as the risk, committed anyway.**
+  - [x] T41.b — **the grep matches anywhere in the reviewer's output, not just the outcome line.** On success that stdout is the reviewer's verdict text, so an approving review that merely *quotes* the token gets a spurious failure record — which makes `review_responses_complete` false, writes no `review.md`, and keeps the dir with a false "quarantine write FAILED" message. **Demonstrated rather than hypothesised: both verdicts from this very round contain the literal token.**
+  - [x] T41.c — the record **drops the job id**, which is the only actionable part for an operator told to finish the turn by hand.
+  - [x] T41.d — **an unconfirmed cancel can produce NO outcome line at all.** `review_codex_cancel_unconfirmed` returns 2 with no stdout when the round dir is gone, and the dispatch calls it `|| true; return 1`. The liveness check runs only pre-launch and a job may run as long as the lease (both default 600 s), so a sweep can legitimately reclaim the dir first. The "may still be running" fact is then lost and step 4 records a generic `attestation-failed`.
+  - [x] T41.e — **no test executes `review.md`'s new routing.** T19's rows hand-write `outcomes.txt` and run only the cleanup fence; T20's predicate only greps. Deleting the whole block leaves every row green — the AC8b(ii) weakness this spec rejects elsewhere.
+  - [x] T41.f — **`chmod 0500` fault injection violates a real, explicit convention.** `conventions.md:163-185`: "keep it uid-independent … **Never inject with permission bits**: a no-op under root", and it names the fix — pre-create the temp path as a **directory**, so the write fails `EISDIR` as any uid.
+  - [x] T41.g — **the "synthesis and quorum still run" row is inert.** It asserts quorum behaviour this diff does not change, plus a first-mention line-number comparison that would pass if the runbook skipped synthesis entirely.
+  done: $ grep -qF '@test "the dispatch-outcome recorder is the SOLE router of the token into the outcomes file"' tests/hooks/spec-review-round-runbook.bats && grep -qF '@test "an approving verdict that merely quotes the token records no failure"' tests/hooks/spec-review-round-runbook.bats && grep -qF '@test "the recorded outcome keeps the job id"' tests/hooks/spec-review-round-runbook.bats && grep -qF '@test "a cancel whose round dir vanished still emits exactly one named outcome"' tests/hooks/spec-review-codex.bats && grep -qF '@test "the shipped dispatch, routing and cleanup chain runs end to end with no seeded outcomes"' tests/hooks/spec-review-round-runbook.bats && grep -qF '.quarantine.tmp' tests/hooks/spec-review-codex.bats
+
+- [x] T42 — GREEN: one recorder both files call, so they cannot drift again
+  - [x] T42.a — `review_record_dispatch_outcome <agent> <dispatch-out> <outcomes-file>` in `review.lib.sh`: an **anchored** `^failed codex-quarantine-failed <job-id>` match, job id preserved, nothing recorded otherwise. The routing becomes a **lib with executable rows** instead of prose duplicated in two markdown files — which is what makes T41.a structurally unrepeatable rather than fixed once.
+  - [x] T42.b — both `skills/review-round/SKILL.md` dispatch fences and `commands/spec/review.md` call it; the cleanup gate's grep is anchored too.
+  - [x] T42.c — `review_codex_cancel_unconfirmed` orders its checks so a known job id always yields exactly one named outcome; a vanished round dir emits `failed codex-quarantine-failed <job-id>` and returns 1, because nothing is protected.
+  - [x] T42.d — fault injection switched to the convention's own technique; the inert quorum row replaced.
+  - green: **1147 ok / 0 not ok / 2 skip**, and all three new behaviours re-verified under **zsh** (recorder records with rc 0; a quoting reviewer gets rc 1 and an empty outcomes file; a vanished round dir emits `failed codex-quarantine-failed job-z`).
+  - ⚠ **T41's reds broke the suite-wide `done:` predicates of T16, T18 and T20**, which is inherent to a predicate that shells out to `bats` — a new red anywhere reds every earlier task that runs the same file. T41 and T42 are therefore committed as ONE pair rather than leaving the record in a state where three ticked tasks report `predicate-failed`. Same precedent as T11+T12 and T17+T18.
+  - ⚠ the runbook's finalize assertion had to be anchored to `^[[:space:]]+review_finalize_round ` — the call is INSIDE a fenced block, so a column-0 anchor matched nothing while the prose mention at the end of the section would have satisfied a loose one. That is the same inert-assertion shape the row was rewritten to remove, hit again one layer down.
+  - ⚠ this predicate's first draft counted `chmod 0500` across the whole file and so could never reach 0: the phrase survives in the **comment** explaining why the technique was abandoned. Anchored to an executable line (`^[[:space:]]*chmod 0500`), since a comment cannot start with it. **Third occurrence of this trap in this spec** (T10, T16, here) — the rule is that a `done:` predicate asserting an absence must be anchored to code, or inverted into a positive count.
+  done: $ grep -q '^review_record_dispatch_outcome()' commands/spec/review.lib.sh && test "$(grep -c 'review_record_dispatch_outcome' skills/review-round/SKILL.md)" -ge 2 && grep -qF 'review_record_dispatch_outcome' commands/spec/review.md && test "$(grep -c '^[[:space:]]*chmod 0500' tests/hooks/spec-review-codex.bats)" -eq 0 && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-codex.bats tests/hooks/spec-review-round-runbook.bats tests/hooks/spec-review-dispatch.bats tests/hooks/spec-review-round-lifecycle.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0

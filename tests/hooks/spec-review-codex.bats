@@ -2549,10 +2549,21 @@ cancel_unconfirmed_fixture() {
   codex_env
   local d
   d="$(cancel_unconfirmed_fixture)"
-  # The quarantine write cannot succeed: the dir is not writable.
-  chmod 0500 "$d"
+  # The quarantine write cannot succeed, injected UID-INDEPENDENTLY.
+  #
+  # NOT `chmod 0500`: `conventions.md:163-185` forbids injecting with
+  # permission bits precisely because they are a no-op under root, and the
+  # scoped review round flagged the earlier draft for exactly that. The
+  # convention also names the technique — pre-create the target as a
+  # DIRECTORY, so the write fails `EISDIR` as any uid, root included.
+  #
+  # The `.quarantine.tmp.$$` name is an implementation dependency on the
+  # writer, declared here rather than left implicit. `$$` is the original
+  # shell's pid and bash preserves it through `run`'s fork, so the test and
+  # the function agree on the path.
+  mkdir -p "$d/.quarantine.tmp.$$"
   run review_codex_cancel_unconfirmed "$d" job-fail "$TEST_DIR/root" "$FAKE_REPO"
-  chmod 0700 "$d"
+  rmdir "$d/.quarantine.tmp.$$"
 
   [ "$status" -ne 0 ]
   printf '%s\n' "$output" | grep -qF 'failed codex-quarantine-failed job-fail' || {
@@ -2574,9 +2585,10 @@ cancel_unconfirmed_fixture() {
   local d err
   d="$(cancel_unconfirmed_fixture)"
   err="$TEST_DIR/cu.err"
-  chmod 0500 "$d"
+  # Same uid-independent injection as the row above — see its note.
+  mkdir -p "$d/.quarantine.tmp.$$"
   review_codex_cancel_unconfirmed "$d" job-diag "$TEST_DIR/root" "$FAKE_REPO" >/dev/null 2>"$err" || true
-  chmod 0700 "$d"
+  rmdir "$d/.quarantine.tmp.$$"
 
   # Captured SEPARATELY, not via $output: bats merges stderr into $output, so
   # an $output assertion cannot tell which stream carried it — and the outcome
@@ -3099,6 +3111,67 @@ expire_lease() {
   fi
   [ ! -f "$art2" ] || {
     echo "the payload survived a reclaimed dir, which should be impossible" >&2
+    return 1
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Spec 0055, review remediation (T41/T42) — an unconfirmed cancel ALWAYS
+# produces exactly one named outcome.
+#
+# Found by the scoped review round: the liveness check runs only before the
+# launch, and a job may run as long as the round's lease (both default 600 s),
+# so a sweep can legitimately reclaim the dir before the cancel path runs.
+# `review_codex_cancel_unconfirmed` then returned 2 with no stdout and the
+# dispatch swallowed it with `|| true`, so the round recorded NOTHING about a
+# reviewer that may still be running — step 4 filed a generic
+# `attestation-failed` instead.
+# ---------------------------------------------------------------------------
+
+@test "a cancel whose round dir vanished still emits exactly one named outcome" {
+  source "$LIB"
+  codex_env
+  local d out n
+  d="$(cancel_unconfirmed_fixture)"
+  # The race, made deterministic: the dir is gone by the time the cancel path
+  # reaches it.
+  rm -rf "$d"
+  [ ! -d "$d" ]
+
+  out="$(review_codex_cancel_unconfirmed "$d" job-vanished "$TEST_DIR/root" "$FAKE_REPO" 2>/dev/null || true)"
+
+  n="$(printf '%s\n' "$out" | grep -cE '^failed ' || true)"
+  [ "$n" -eq 1 ] || {
+    echo "expected exactly 1 named outcome line, got $n:" >&2
+    printf '%s\n' "$out" >&2
+    echo "with none, the round loses the fact that a reviewer may still be" >&2
+    echo "running and files a generic attestation-failed instead." >&2
+    return 1
+  }
+  # Nothing is protected, so it is the quarantine-failed token, not the
+  # cancel-unconfirmed one — only the latter means "your paths are kept".
+  printf '%s\n' "$out" | grep -qxF 'failed codex-quarantine-failed job-vanished' || {
+    echo "the outcome is not the quarantine-failed token with its job id; got: $out" >&2
+    return 1
+  }
+}
+
+@test "a genuinely missing argument is still a caller error with no outcome line" {
+  source "$LIB"
+  codex_env
+  local d out
+  d="$(cancel_unconfirmed_fixture)"
+  # The complement of the row above, so "always emit a token" does not quietly
+  # become "turn every programming error into a round outcome". Without a job
+  # id there is nothing actionable to print anyway.
+  run review_codex_cancel_unconfirmed "$d" "" "$TEST_DIR/root" "$FAKE_REPO"
+  [ "$status" -eq 2 ] || {
+    echo "a missing job id must stay a caller error (exit 2); got $status: $output" >&2
+    return 1
+  }
+  out="$(review_codex_cancel_unconfirmed "$d" "" "$TEST_DIR/root" "$FAKE_REPO" 2>/dev/null || true)"
+  [ -z "$out" ] || {
+    echo "a caller error must emit no outcome line; got: $out" >&2
     return 1
   }
 }
