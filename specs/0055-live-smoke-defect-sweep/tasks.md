@@ -120,8 +120,12 @@ wrong home.
   - verified under **zsh**: helper rc 1, one outcome line, dir quarantined.
   done: $ test "$(grep -cE "^[[:space:]]*(printf|echo).*codex-cancel-unconfirmed" commands/spec/review-codex.lib.sh)" -eq 1 && grep -qF 'review_codex_cancel_unconfirmed' commands/spec/review-codex.lib.sh
 
-- [ ] T15 — RED: the round dir is DERIVED and VALIDATED, scoped to `codex-plugin`, pre-launch (AC3b)
-  - red observed: no derivation exists; the doc row reds **because no production call exists yet**, which is why it belongs here and not in a later task where it would start green.
+- [x] T15 — RED: the round dir is DERIVED and VALIDATED, scoped to `codex-plugin`, pre-launch (AC3b)
+  - red observed: no derivation exists. **Exactly the three negatives are red** — the loose artifact, the nested dir and the expired lease — and **both positives are green**, which is the point: a dispatcher that refused every artifact would satisfy all three negatives, so they are worthless without the paired positive passing alongside them. Full suite 1131 ok / **3 not ok** / 2 skip.
+  - ⚠ **the plan's note here is now stale**: it said the doc row reds "because no production call exists yet". T14 had to wire `_review_codex_dispatch`'s cancel branch to the new helper to keep the existing end-to-end mutant row green, so the production call already exists and **both doc rows arrived green**. Recorded rather than quietly dropped — the coupling they establish is real, they simply are not this task's red.
+  - the three negatives each pin **their own clause** by name (`is not a direct child of the review-rounds parent`, `lease has expired`), so one generic refusal branch cannot satisfy all three. The nested-dir row copies its parent's **valid lease** into the nested dir, or it would pass merely because the nested dir had no lease and the depth clause — the one that matters — would go untested.
+  - the fixture uses the **plain** stub, not the cwd-keyed one: `STUB_CODEX_CANCEL_CONFIRMS=0` is the only knob that produces an UNCONFIRMED cancel, because the cwd-keyed stub's cancel always lands in the store it was aimed at and writes `cancelled` there.
+  - the append row (`subagent-stop-failed` block + a `codex-plugin` dispatch → count 2) is green on arrival and is load-bearing as a **floor**: it proves the two-block case the writer exists to serve is reachable from production, which until T14 it was not.
   - the predicate is **positive liveness** — direct child of the canonical `review_round_parent`, not a symlink, unexpired lease. "Not quarantined" is explicitly **not** part of it: the writer appends deliberately (`:514-520`).
   - the `cli`-with-`mktemp` row in `spec-review-dispatch.bats` is the scoping regression floor; a check ahead of the mode `case` would refuse most existing dispatch rows.
   - all three dispatch pins **run the shipped invocation**, per AC8b(ii).

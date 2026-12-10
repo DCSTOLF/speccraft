@@ -516,3 +516,49 @@ mode = "telepathy"')"
     return 1
   }
 }
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC3b — the SCOPING floor for the codex-plugin round-dir
+# precondition.
+#
+# A `cli` or `acp` dispatch legitimately carries a `mktemp` artifact that sits
+# in no round dir at all. A precondition placed ahead of the mode `case` would
+# refuse most of the rows in this very file — and this repo already shipped
+# that mistake once, which is why "scope a new mode's validation behind that
+# mode" is a recorded rule rather than a preference.
+#
+# This row is the floor that makes the rule mechanical: it dispatches through
+# the SHIPPED invocation with an artifact under `$TEST_DIR`, the exact shape a
+# round-dir check would reject.
+# ---------------------------------------------------------------------------
+
+@test "a cli dispatch with a mktemp artifact is unaffected by the round-dir precondition" {
+  source "$LIB"
+  local toml art
+  # Deliberately NOT under `.speccraft/.review-rounds`: $TEST_DIR is a mktemp
+  # dir, so this artifact fails every clause of a live-round-dir predicate.
+  art="$TEST_DIR/not-a-round-dir.md"
+  printf 'cli bytes outside any round\n' > "$art"
+  toml="$(reg 'name = "stubcli"
+mode = "cli"
+cmd = "cat"
+input = "stdin"')"
+
+  run review_dispatch_agent "$toml" stubcli "$art"
+  [ "$status" -eq 0 ] || {
+    echo "a cli dispatch must not be subject to the codex-plugin round-dir check;" >&2
+    echo "status=$status output: $output" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qxF 'cli bytes outside any round' || {
+    echo "the artifact's bytes did not reach the cli agent; got: $output" >&2
+    return 1
+  }
+  # ...and the refusal must not merely have been downgraded to a warning.
+  printf '%s\n' "$output" | grep -qiE 'round dir|round-dir|review-rounds' && {
+    echo "a cli dispatch mentioned the round-dir precondition at all:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  }
+  return 0
+}

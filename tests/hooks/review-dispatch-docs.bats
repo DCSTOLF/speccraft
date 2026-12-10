@@ -488,3 +488,77 @@ EOF
     return 1
   }
 }
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC3b — the cancellation clause is coupled to the call that
+# implements it.
+#
+# `skills/aux-agents/SKILL.md` promised the quarantine for two whole specs
+# while NOTHING performed it. The prose was never wrong, it was aspirational,
+# and a doc row that read only the prose would have passed happily throughout.
+# So the predicate reads BOTH sides and fails if either is missing.
+#
+# The call half is a NAME GREP, which AC8b(ii) rejects as a pin — admitted
+# deliberately, and only for this one job. It is not load-bearing on its own:
+# the end-to-end sweep row in spec-review-codex.bats establishes the behaviour
+# by running it. This row's only task is to couple the sentence to the call, so
+# that deleting the call cannot leave a true-looking sentence behind.
+# ---------------------------------------------------------------------------
+
+# cancellation_doc_coupled <skill-file> <codex-lib> — the predicate BOTH rows
+# below run. Factored out so the negative drives the very same predicate
+# against a mutant tree, rather than re-implementing it and drifting from the
+# row it exists to bite.
+#
+# The call pattern requires LEADING WHITESPACE and a following SPACE, which
+# matches an invocation inside a function body and not the definition
+# (`review_codex_cancel_unconfirmed() {`, column 0, followed by `(`). Without
+# that distinction a tree that kept the helper but stopped calling it would
+# satisfy the row — which is the exact drift this row exists to catch.
+cancellation_doc_coupled() {
+  local skill="$1" lib="$2"
+  grep -qF 'failed codex-cancel-unconfirmed' "$skill" || return 1
+  grep -qF 'quarantines the round' "$skill" || return 1
+  grep -qE '^[[:space:]]+review_codex_cancel_unconfirmed ' "$lib" || return 1
+  return 0
+}
+
+@test "the skill's cancellation clause is coupled to the production call that implements it" {
+  local lib="$PLUGIN_DIR/commands/spec/review-codex.lib.sh"
+  cancellation_doc_coupled "$AUX_SKILL" "$lib" || {
+    echo "the cancellation clause and its production call are not both present." >&2
+    echo "--- skill prose ---" >&2
+    grep -niE 'cancel|quarantin' "$AUX_SKILL" >&2 || true
+    echo "--- production calls (indented invocations, not the definition) ---" >&2
+    grep -nE '^[[:space:]]+review_codex_cancel_unconfirmed ' "$lib" >&2 || true
+    return 1
+  }
+}
+
+@test "the cancellation doc row bites when the production call is deleted" {
+  local src="$PLUGIN_DIR/commands/spec/review-codex.lib.sh"
+  local mlib="$TEST_DIR/review-codex.lib.sh"
+
+  # Written to a new path rather than edited in place: `sed -i` is spelled
+  # differently on BSD and GNU, and this repo has been bitten by that before.
+  sed -e '/^[[:space:]]\{1,\}review_codex_cancel_unconfirmed /d' "$src" > "$mlib"
+
+  # The mutation must actually have removed something, or the row below passes
+  # on a no-op and proves nothing.
+  if cmp -s "$src" "$mlib"; then
+    echo "the mutation changed nothing — there is no production call to delete" >&2
+    return 1
+  fi
+  # ...and it must remove the CALL only. A mutant that also lost the definition
+  # would fail the predicate for the wrong reason.
+  grep -q '^review_codex_cancel_unconfirmed()' "$mlib" || {
+    echo "the mutation removed the DEFINITION too; it must remove only the call" >&2
+    return 1
+  }
+
+  if cancellation_doc_coupled "$AUX_SKILL" "$mlib"; then
+    echo "the coupled predicate still passed with no production call left:" >&2
+    echo "the documentation is free to drift back into being aspirational." >&2
+    return 1
+  fi
+}

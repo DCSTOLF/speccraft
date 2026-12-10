@@ -2682,3 +2682,206 @@ EOS
     return 1
   }
 }
+
+# ---------------------------------------------------------------------------
+# AC3b — the round dir is DERIVED from the artifact, and VALIDATED.
+#
+# The round dir must not arrive as a new positional: `review_dispatch_agent`
+# is `<toml> <agent> <artifact> [cwd] [timeout-s]` with two OPTIONAL trailing
+# positionals and all three shipped sites pass three arguments, so inserting
+# at 4 changes what every existing call means and appending at 6 leaves an
+# optional positional a caller can omit with no error — defect 2's shape,
+# reintroduced by the fix for defect 10.
+#
+# So it is `dirname "$art"`, validated rather than assumed. Every row below
+# runs the SHIPPED invocation (`review_dispatch_agent`), per AC8b(ii): a grep
+# for the helper's name would pass against a dispatcher that never calls it.
+# ---------------------------------------------------------------------------
+
+# round_dispatch_env — the shipped codex-plugin dispatch wired up, plus a LIVE
+# round dir under the canonical parent. Echoes the round dir.
+#
+# Uses the PLAIN stub, which `codex_env` already symlinks in, rather than the
+# cwd-keyed one: it is the only stub with a knob for an UNCONFIRMED cancel
+# (`STUB_CODEX_CANCEL_CONFIRMS=0`). The cwd-keyed stub's cancel always lands in
+# the store it was aimed at and writes `cancelled` there, so it can only ever
+# produce a CONFIRMED cancel — useless for the append row below.
+round_dispatch_env() {
+  make_companion_root "$TEST_DIR/root" 1.0.6
+  codex_dispatch_registry
+  mkdir -p "$FAKE_REPO/.speccraft" "$TEST_DIR/job-store"
+  REVIEW_CODEX_POLL_INTERVAL_S=1
+  : > "$ARGV_LOG"
+  review_round_dir_create spec 0055 600
+}
+
+# round_art <dir> — a payload artifact inside <dir>, echoing its path.
+round_art() {
+  printf 'Reply with a verdict.\n' > "$1/codex.payload"
+  printf '%s\n' "$1/codex.payload"
+}
+
+# a_job_was_launched — did the dispatcher actually reach `task`? A refusal that
+# fires after the launch leaves a real Codex turn running with nothing to
+# quarantine, which is the exact situation the precondition exists to prevent.
+a_job_was_launched() {
+  grep -qE 'codex-companion\.mjs task( |$)' "$ARGV_LOG"
+}
+
+@test "a codex-plugin dispatch whose artifact is not inside a round dir is refused by name, with NO job launched" {
+  source "$LIB"
+  codex_env
+  round_dispatch_env >/dev/null
+  local art="$TEST_DIR/loose.payload"
+  printf 'Reply with a verdict.\n' > "$art"
+  : > "$ARGV_LOG"
+
+  run review_dispatch_agent "$TEST_DIR/agents.toml" codex "$art" "$TEST_DIR/job-store" 10
+  [ "$status" -ne 0 ] || {
+    echo "an artifact in no round dir was dispatched anyway; output: $output" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qF 'is not a direct child of the review-rounds parent' || {
+    echo "the refusal does not name the clause it failed; got: $output" >&2
+    return 1
+  }
+  if a_job_was_launched; then
+    echo "a job was LAUNCHED before the refusal, so there is a live Codex turn" >&2
+    echo "and no round dir to quarantine it with:" >&2
+    cat "$ARGV_LOG" >&2
+    return 1
+  fi
+}
+
+@test "the same shipped invocation with a valid round artifact dispatches normally" {
+  source "$LIB"
+  codex_env
+  local d art
+  d="$(round_dispatch_env)"
+  art="$(round_art "$d")"
+  : > "$ARGV_LOG"
+
+  # The PAIRED POSITIVE. Without it a dispatcher that refused every artifact
+  # would satisfy the negative above.
+  run review_dispatch_agent "$TEST_DIR/agents.toml" codex "$art" "$TEST_DIR/job-store" 10
+  [ "$status" -eq 0 ] || {
+    echo "a valid round artifact was refused; status=$status output: $output" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qF 'verdict:' || {
+    echo "no verdict came back; got: $output" >&2
+    return 1
+  }
+  a_job_was_launched || {
+    echo "no job was launched, so the negative above is about a dispatcher that" >&2
+    echo "refuses everything rather than about the round dir:" >&2
+    cat "$ARGV_LOG" >&2
+    return 1
+  }
+}
+
+@test "a nested directory under the round parent is refused by name" {
+  source "$LIB"
+  codex_env
+  local d nested art
+  d="$(round_dispatch_env)"
+  nested="$d/nested"
+  mkdir -p "$nested"
+  # The nested dir is given a VALID LEASE, copied from its parent. Without
+  # that, this row would pass merely because the nested dir has no lease and
+  # the DEPTH clause — the one that matters — would go untested.
+  cp "$d/lease" "$nested/lease"
+  art="$(round_art "$nested")"
+  : > "$ARGV_LOG"
+
+  run review_dispatch_agent "$TEST_DIR/agents.toml" codex "$art" "$TEST_DIR/job-store" 10
+  [ "$status" -ne 0 ] || {
+    echo "a nested dir was accepted; output: $output" >&2
+    return 1
+  }
+  # `review_round_sweep` iterates DIRECT CHILDREN only, so a quarantine written
+  # one level down protects nothing at all — the sweep never visits it.
+  printf '%s\n' "$output" | grep -qF 'is not a direct child of the review-rounds parent' || {
+    echo "the refusal does not name the depth clause; got: $output" >&2
+    return 1
+  }
+  if a_job_was_launched; then
+    echo "a job was launched before the refusal:" >&2
+    cat "$ARGV_LOG" >&2
+    return 1
+  fi
+}
+
+@test "a direct child whose lease has expired is refused by name" {
+  source "$LIB"
+  codex_env
+  local d art
+  d="$(round_dispatch_env)"
+  art="$(round_art "$d")"
+  # Expired in the past: a concurrent sweep can reclaim this dir before the
+  # cancel path writes anything into it.
+  review_round_lease_write "$d" "$(( $(date +%s) - 10 ))"
+  review_round_lease_expired "$d" || {
+    echo "the fixture did not actually expire the lease; the row proves nothing" >&2
+    cat "$d/lease" >&2
+    return 1
+  }
+  : > "$ARGV_LOG"
+
+  run review_dispatch_agent "$TEST_DIR/agents.toml" codex "$art" "$TEST_DIR/job-store" 10
+  [ "$status" -ne 0 ] || {
+    echo "an expired round dir was accepted; output: $output" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qF 'lease has expired' || {
+    echo "the refusal does not name the lease clause; got: $output" >&2
+    return 1
+  }
+  if a_job_was_launched; then
+    echo "a job was launched before the refusal:" >&2
+    cat "$ARGV_LOG" >&2
+    return 1
+  fi
+}
+
+@test "a round dir already carrying a subagent-stop-failed block still accepts a codex-plugin dispatch" {
+  source "$LIB"
+  codex_env
+  local d art
+  d="$(round_dispatch_env)"
+  art="$(round_art "$d")"
+
+  # An UNRELATED agent's quarantine. Refusing a dir that already holds a block
+  # would lose this reviewer to another agent's failure — silently, since at
+  # the round layer it reads as one more unavailable agent — and would make the
+  # two-block case the writer exists to serve unreachable in production.
+  review_round_quarantine "$d" sub-reviewer-1 subagent-stop-failed subagent
+  [ "$(review_round_quarantine_count "$d")" -eq 1 ]
+
+  # An unconfirmed cancel: the job never reaches a terminal status, and the
+  # cancel reports success while the confirming status still shows it running.
+  export STUB_CODEX_STATUS_SEQUENCE='running'
+  export STUB_CODEX_CANCEL_CONFIRMS=0
+  : > "$ARGV_LOG"
+
+  run review_dispatch_agent "$TEST_DIR/agents.toml" codex "$art" "$TEST_DIR/job-store" 2
+  [ "$status" -ne 0 ]
+  # Accepted, not refused: a job really was launched.
+  a_job_was_launched || {
+    echo "the dispatch never launched, so this row is not about the quarantine" >&2
+    echo "state at all; output: $output" >&2
+    cat "$ARGV_LOG" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qF 'failed codex-cancel-unconfirmed' || {
+    echo "the unconfirmed cancel was not recorded; got: $output" >&2
+    return 1
+  }
+  # ...and it APPENDS. Round 8's defect was a fresh single record overwriting
+  # the first reviewer's handle.
+  [ "$(review_round_quarantine_count "$d")" -eq 2 ] || {
+    echo "expected 2 quarantine blocks, got $(review_round_quarantine_count "$d"):" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  }
+}
