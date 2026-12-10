@@ -12,7 +12,7 @@ named literally, never ambient; every flag/token predicate proves the
 **reader**, not just the declaration. Row counts are derived with `bats`, never
 `find` — see `plan.md` §0.
 
-Tasks marked **[300s]** need `SPECCRAFT_TASKS_VERIFY_TIMEOUT=300`; the default
+Tasks marked **[300s]** need `SPECCRAFT_TASKS_VERIFY_TIMEOUT=300s` — **the unit is required**, because the value is parsed as a Go duration and a bare `300` is discarded in favour of the 30s default with no error (see T16); the default
 is 30s and `spec-review-codex.bats` alone takes 61s.
 
 ## Carried forward — shipped at revision 0

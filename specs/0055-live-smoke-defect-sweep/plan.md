@@ -21,7 +21,7 @@ review debt is paid **on the diff** instead (see §7).
 | `review_finalize_round` test call sites | **50**, of which **8** are in the frozen `spec-review-payload.bats` | load-bearing for §6 ruling 1 |
 | next free spec id | **0056** (53 ids; reservations `0006`←0005, `0032`←0031) | |
 | `claude plugin validate .` | exits **0**, emits **exactly 5** unquoted-`${CLAUDE_PLUGIN_ROOT}` warnings | all 5 hook entries are bare |
-| `SPECCRAFT_TASKS_VERIFY_TIMEOUT` default | **30s** (`tools/cmd/speccraft-state/tasks_predicate.go:33`) | |
+| `SPECCRAFT_TASKS_VERIFY_TIMEOUT` default | **30s** (`tools/cmd/speccraft-state/tasks_predicate.go:33`); the value is a **Go duration**, so a bare `300` is unusable and falls back to 30s SILENTLY — spell it `300s` | |
 | PR | **#5 open, draft, on this branch** | a push runs both Linux and macOS legs |
 
 **⚠ The row count must be derived with `bats --count tests/hooks/` or the
@@ -38,7 +38,7 @@ during this spec's own work.
 `round-runbook` 3s, `payload` 8s, `shell-parity` 2s, `review-code` 0s,
 `live-codex-smoke` 1s. So every codex-file or close-gate predicate is either
 `grep`-structural or explicitly labelled as needing
-`SPECCRAFT_TASKS_VERIFY_TIMEOUT=300`. `tasks-r0.md`'s T4 predicate ran the
+`SPECCRAFT_TASKS_VERIFY_TIMEOUT=300s` (**with the unit** — see the table above; a bare `300` silently keeps the 30s default). `tasks-r0.md`'s T4 predicate ran the
 codex file and therefore only ever passed under an elevated timeout — not
 repeated here.
 
@@ -194,7 +194,9 @@ and reverse it.
 ## 8. Risk
 
 - **The 30s predicate budget** — see §0. Codex-file and close-gate predicates
-  need `SPECCRAFT_TASKS_VERIFY_TIMEOUT=300`; prefer `grep`-structural predicates
+  need `SPECCRAFT_TASKS_VERIFY_TIMEOUT=300s` — **with the unit**, since the
+  value is parsed as a Go duration and a bare `300` falls back to the 30s
+  default without saying so; prefer `grep`-structural predicates
   plus a cheap scoped file where that is faithful.
 - **AC3a's refusal reds 22 rows the moment the writer changes** — hence the
   one-commit rule in §3.
