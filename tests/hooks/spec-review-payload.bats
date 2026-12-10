@@ -1517,7 +1517,14 @@ largest_archived_spec() {
   source "$LIB"
   cd "$PLUGIN_DIR"
   # Selected DYNAMICALLY: no hard-coded path and no hard-coded byte count, so an
-  # unrelated spec:close cannot red this and neither can a new archive entry.
+  # unrelated spec:close cannot red this.
+  #
+  # A NEW ARCHIVE ENTRY CAN, and one did — see the amendment below, eight lines
+  # down, which this comment used to contradict. What actually bounds this arm
+  # is the PAYLOAD limit, plus a disposition pinned by name for whichever side
+  # of the argv limit the corpus lands on. The corpus is free to grow; what is
+  # not free to change is that an argv overflow is refused by its own name and
+  # still passes on stdin.
   tiered="$(review_compose_payload "$PLUGIN_DIR/templates/prompts/review.md" "$spec" \
     --inline .speccraft/guardrails.md .speccraft/index.md \
     --reference .speccraft/architecture.md .speccraft/conventions.md \
@@ -1539,14 +1546,52 @@ largest_archived_spec() {
   # 0052's design this corpus arm never exercised.
   [ "$tiered" -le "$REVIEW_MAX_PAYLOAD_BYTES_DEFAULT" ] || {
     echo "live tiered composition is $tiered bytes, over the PAYLOAD limit (spec: $spec)"; return 1; }
-  if [ "$tiered" -gt "$REVIEW_MAX_ARGV_BYTES_DEFAULT" ]; then
-    [ "$(review_budget_check "$tiered" argv)" = "refuse:argv-limit" ] || {
-      echo "tiered is $tiered bytes, over argv, yet the budget did not refuse it by name"; return 1; }
+  # THE BRANCH AND THE ASSERTION INSIDE IT NOW READ THE SAME LIMIT.
+  # `review_budget_check` resolves the EFFECTIVE argv limit, so a branch taken
+  # on the compiled default disagrees with the check it guards the moment
+  # `REVIEW_MAX_ARGV_BYTES` is exported above the corpus size: the branch says
+  # "over argv" while the check says `ok`, so the row demands
+  # `refuse:argv-limit` and is handed `ok`. Same class as spec 0051's T6, which
+  # depended on ambient state and failed at close having passed throughout
+  # implementation. One variable, consulted everywhere the limit is needed.
+  local argv_limit argv_disp
+  argv_limit="$(review_effective_limit argv)"
+
+  # `REVIEW_MAX_PAYLOAD_BYTES` is raised for the duration of the branch because
+  # `review_budget_check` tests the payload limit FIRST for EVERY mode, `argv`
+  # included: with a low payload limit in the environment it answers
+  # `refuse:payload-limit` for an argv query too. That would MASK the argv
+  # disposition this block exists to pin — failing the over-argv sub-case and
+  # passing the under-argv one, both for a reason that has nothing to do with
+  # argv. The override is derived from the measured size, so it cannot drift
+  # below the corpus it has to clear.
+  export REVIEW_MAX_PAYLOAD_BYTES=$((tiered * 4))
+  if [ "$tiered" -gt "$argv_limit" ]; then
+    argv_disp="$(review_budget_check "$tiered" argv)"
+    [ "$argv_disp" = "refuse:argv-limit" ] || {
+      echo "tiered is $tiered bytes, over the effective argv limit $argv_limit, yet the budget answered '$argv_disp' instead of refusing by name"; return 1; }
     [ "$(review_budget_check "$tiered" stdin)" = "ok" ] || {
       echo "an over-argv payload must still pass on stdin"; return 1; }
+  else
+    # Pinned too, and it was not before: an under-argv corpus asserted NOTHING
+    # here, so the one disposition a shrinking archive can produce was the one
+    # disposition unguarded.
+    argv_disp="$(review_budget_check "$tiered" argv)"
+    [ "$argv_disp" = "ok" ] || {
+      echo "tiered is $tiered bytes, within the effective argv limit $argv_limit, yet the budget answered '$argv_disp'"; return 1; }
   fi
+  unset REVIEW_MAX_PAYLOAD_BYTES
   # The reported bug, reproduced as an assertion: a full paste from THIS repo is
   # already several times the claude-p argv limit.
+  #
+  # DELIBERATELY the compiled default, not `$argv_limit`, and the two are not
+  # interchangeable. The disposition above is about what the code decides AT
+  # RUNTIME, so it must read the limit actually in force. This is a claim about
+  # the product — that the bug 0052 exists to fix is real against the limit
+  # speccraft SHIPS — and an operator who exports a larger one has not made it
+  # less real. Reading the effective limit here lets an env var falsify a
+  # statement about the default: tried, and `REVIEW_MAX_ARGV_BYTES=200000`
+  # red-ed this line at 298,250 B of full paste for no product reason at all.
   [ "$full" -gt $((REVIEW_MAX_ARGV_BYTES_DEFAULT * 2)) ] || {
     echo "full paste is only $full bytes — this corpus no longer demonstrates the bug"; return 1; }
   [ "$full" -ge $((tiered * 2)) ] || {

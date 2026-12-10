@@ -107,9 +107,37 @@ live_arm_block() {
 @test "the superseded-claim row bites when the sentence is restored" {
   local arm
   arm="$(arm_copy)"
-  # Put the sentence back, then run the SAME predicate against the copy. If
-  # this does not fail, the row above proves nothing.
-  printf '  # unrelated spec:close cannot red this and neither can a new archive entry.\n' >> "$arm"
+  # Put the sentence back INSIDE the live-corpus block, then run the SAME
+  # predicate against the copy. If this does not fail, the row above proves
+  # nothing.
+  #
+  # ⚠ The first draft APPENDED the sentence to the end of the file. That is
+  # outside every `@test` block, so `live_arm_block` never saw it — and the row
+  # passed anyway, because it was finding the REAL sentence still present in the
+  # unfixed arm. A control that only works while the defect is unfixed is the
+  # exact inverse of a control. It surfaced the moment T22 deleted the
+  # sentence, which is the only reason it was caught at all.
+  awk '
+    !ins && /largest_archived_spec .\$archive./ {
+      print
+      print "  # unrelated spec:close cannot red this and neither can a new archive entry."
+      ins = 1
+      next
+    }
+    { print }
+    END { if (!ins) exit 3 }
+  ' "$arm" > "$arm.mut" || {
+    echo "the insertion anchor was not found in the copy, so nothing was injected" >&2
+    return 1
+  }
+  mv "$arm.mut" "$arm"
+  # The injection is verified to have landed INSIDE the extracted block before
+  # the predicate is trusted to have detected it.
+  live_arm_block "$arm" | grep -qF 'neither can a new archive entry' || {
+    echo "the sentence was injected but the extracted block does not contain it;" >&2
+    echo "the anchor is outside the live-corpus block" >&2
+    return 1
+  }
   if ! live_arm_block "$arm" | grep -q 'neither can a new archiv[e]'; then
     echo "the restored sentence was not detected, so the AC4 row is inert" >&2
     return 1
