@@ -1133,3 +1133,186 @@ q_field() {
     [ -f "$d/payload.md" ]
   done
 }
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC3a — a quarantine block records its JOB-STORE cwd
+#
+# The companion keys its job store by git workspace root, resolved per
+# invocation from `--cwd` when present and from its own process cwd otherwise.
+# A quarantine block therefore has to carry the cwd the job was LAUNCHED with:
+# a probe against a guessed root answers `No job found` for a live job, and the
+# sweep would then reclaim the dir under a running reviewer. Until this AC the
+# resolver passed `$PWD`, which is only correct by accident.
+# ---------------------------------------------------------------------------
+
+@test "a codex-plugin quarantine records the job-store cwd beside the root" {
+  source "$LIB"
+  codex_stub_env
+  local d root cwd
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  cwd="$TEST_DIR/workspace-a"
+  make_companion_root "$root"
+  mkdir -p "$cwd"
+
+  run review_round_quarantine "$d" task-abc codex-cancel-unconfirmed codex-plugin "$root" "$cwd"
+  [ "$status" -eq 0 ]
+  [ "$(q_field "$d" cwd)" = "$(cd "$cwd" && pwd -P)" ] || {
+    echo "expected the launch cwd recorded; got: '$(q_field "$d" cwd)'" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  }
+  # The root is still recorded: the two answer different questions — which
+  # companion to ask, and which job store it should look in.
+  [ "$(q_field "$d" root)" = "$(cd "$root" && pwd -P)" ]
+}
+
+@test "a codex-plugin quarantine call with five arguments is refused by name" {
+  source "$LIB"
+  codex_stub_env
+  local d root
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+
+  # Without this refusal the production writer could emit cwd-less blocks that
+  # the resolver then retains FOREVER — and because retention is the safe
+  # direction, nothing would ever report it. With it, only genuinely
+  # pre-existing records can be legacy.
+  run review_round_quarantine "$d" task-abc codex-cancel-unconfirmed codex-plugin "$root"
+  assert_named_failure 'cwd'
+  [ ! -f "$d/quarantine" ] || {
+    echo "a refused write must publish nothing; found:" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  }
+}
+
+@test "a relative cwd is recorded CANONICALIZED, exactly as the root is" {
+  source "$LIB"
+  codex_stub_env
+  local d root
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+  mkdir -p "$REPO/nested/work"
+
+  # A relative cwd recorded verbatim would be re-resolved against whatever
+  # directory the later sweep happens to run in — a different job store, and by
+  # this AC's own rule a `No job found` for a live job.
+  cd "$REPO/nested"
+  review_round_quarantine "$d" task-rel codex-cancel-unconfirmed codex-plugin "$root" work
+  cd "$REPO"
+
+  [ "$(q_field "$d" cwd)" = "$(cd "$REPO/nested/work" && pwd -P)" ] || {
+    echo "expected a canonical absolute cwd; got: '$(q_field "$d" cwd)'" >&2
+    return 1
+  }
+  case "$(q_field "$d" cwd)" in
+    /*) : ;;
+    *) echo "recorded cwd is not absolute: '$(q_field "$d" cwd)'" >&2; return 1 ;;
+  esac
+}
+
+@test "a subagent quarantine still takes no cwd and no root" {
+  source "$LIB"
+  codex_stub_env
+  local d
+  d="$(review_round_dir_create spec 0055 600)"
+
+  # No shell-reachable API can ask whether a subagent is alive, so there is no
+  # job store to key and nothing for a cwd to mean.
+  run review_round_quarantine "$d" agent-7 subagent-stop-failed subagent
+  [ "$status" -eq 0 ]
+  [ -z "$(q_field "$d" cwd)" ] || {
+    echo "a subagent quarantine must record no cwd; got: $(q_field "$d" cwd)" >&2
+    return 1
+  }
+  [ -z "$(q_field "$d" root)" ]
+
+  # The halves above assert only that a field is ABSENT, and today no block has
+  # a cwd at all, so on their own they cannot fail — the shape this repo has
+  # recorded as an inert assertion. What makes this row bite is the converse:
+  # a subagent call that is GIVEN a cwd must be REFUSED, not silently stripped.
+  # Ignoring a positional the caller meant is the same "accepted and dropped"
+  # class AC3b removes elsewhere in this spec.
+  local d2
+  d2="$(review_round_dir_create spec 0055 600)"
+  run review_round_quarantine "$d2" agent-7 subagent-stop-failed subagent "" "$TEST_DIR"
+  assert_named_failure 'subagent'
+  [ ! -f "$d2/quarantine" ]
+}
+
+@test "quarantine recovery probes the recorded cwd when invoked from an unrelated directory" {
+  source "$LIB"
+  codex_stub_env
+  local d root cwd elsewhere
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  cwd="$TEST_DIR/workspace-a"
+  elsewhere="$TEST_DIR/unrelated"
+  make_companion_root "$root"
+  mkdir -p "$cwd" "$elsewhere"
+
+  review_round_quarantine "$d" task-cwd codex-cancel-unconfirmed codex-plugin "$root" "$cwd"
+
+  # Resolve from a directory that is NOT the recorded cwd. An implementation
+  # that passes its own `$PWD` would send the probe to a different job store
+  # and read `No job found` for a job that is merely elsewhere — which this
+  # helper cannot tell from "not terminal yet".
+  export STUB_CODEX_STATUS_SEQUENCE='cancelled'
+  cd "$elsewhere"
+  run review_round_quarantine_resolve "$d"
+  cd "$REPO"
+  [ "$status" -eq 0 ]
+
+  grep -qF -- "--cwd $(cd "$cwd" && pwd -P)" "$ARGV_LOG" || {
+    echo "the probe did not carry the RECORDED cwd:" >&2
+    cat "$ARGV_LOG" >&2
+    return 1
+  }
+  if grep -qF -- "--cwd $(cd "$elsewhere" && pwd -P)" "$ARGV_LOG"; then
+    echo "the probe carried the resolver's own cwd instead of the recorded one:" >&2
+    cat "$ARGV_LOG" >&2
+    return 1
+  fi
+}
+
+@test "a legacy block with no cwd line is retained with a named diagnostic" {
+  source "$LIB"
+  codex_stub_env
+  local d root
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+
+  # Hand-written, NOT produced by the writer: the five-argument refusal above
+  # makes a cwd-less codex-plugin block unproducible, so only a genuinely
+  # pre-existing record can have this shape.
+  {
+    printf 'id task-legacy\n'
+    printf 'outcome codex-cancel-unconfirmed\n'
+    printf 'mode codex-plugin\n'
+    printf 'at 2026-01-01T00:00:00Z\n'
+    printf 'root %s\n' "$(cd "$root" && pwd -P)"
+  } > "$d/quarantine"
+
+  # Retained with a NAMED diagnostic, never probed against a guessed cwd: a
+  # wrong guess deletes a live reviewer's output path, which fails silently and
+  # then reports subagent-no-output as the reviewer's fault.
+  export STUB_CODEX_STATUS_SEQUENCE='cancelled'
+  run review_round_quarantine_resolve "$d"
+  printf '%s\n' "$output" | grep -qF 'quarantine-missing-cwd' || {
+    echo "expected a named missing-cwd diagnostic; got: $output" >&2
+    return 1
+  }
+  [ -f "$d/quarantine" ] || {
+    echo "a legacy block must be RETAINED, not dropped" >&2
+    return 1
+  }
+  if grep -qF -- 'status task-legacy' "$ARGV_LOG"; then
+    echo "a cwd-less block must not be probed at all:" >&2
+    cat "$ARGV_LOG" >&2
+    return 1
+  fi
+}
