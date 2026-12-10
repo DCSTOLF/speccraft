@@ -453,7 +453,7 @@ _review_iso_now() {
   date -u +%Y-%m-%dT%H:%M:%SZ
 }
 
-# review_round_quarantine <dir> <id> <outcome> <mode> [<companion-root>] —
+# review_round_quarantine <dir> <id> <outcome> <mode> [<companion-root>] [<cwd>] —
 # retain the round dir and record why.
 #
 # A `codex-plugin` quarantine MUST carry a companion root, and it is recorded
@@ -464,11 +464,31 @@ _review_iso_now() {
 # about a job it never ran. Without a root there is nothing to probe, and
 # probing an arbitrary install is worse than refusing.
 #
-# A `subagent` quarantine records NO root, because no shell-reachable API can
-# ask whether a subagent is still alive. Only an operator removing the file
-# resolves it.
+# It MUST also carry the job-store cwd, recorded CANONICALIZED for the same
+# reason the root is. The two answer different questions: the root says which
+# companion to ask, the cwd says which job store that companion should look in.
+# The companion keys its store by GIT WORKSPACE ROOT, resolved per invocation
+# from `--cwd` when present and from its own process cwd otherwise, so a probe
+# carrying the resolver's `$PWD` asks a different store and reads `No job
+# found` for a job that is merely elsewhere — indistinguishable from "not
+# terminal yet", after which the sweep reclaims the dir under a live reviewer.
+# A RELATIVE cwd recorded verbatim would be re-resolved against whatever
+# directory the later sweep happens to run in, which is the same bug by a
+# slower route.
+#
+# The cwd is REQUIRED rather than optional on purpose. A cwd-less block is
+# retained FOREVER by the resolver (it cannot be probed and must not be
+# guessed), and because retention is the SAFE direction nothing would ever
+# report the accumulation. With the refusal, only genuinely pre-existing
+# records can have that shape.
+#
+# A `subagent` quarantine records NO root and NO cwd, because no shell-reachable
+# API can ask whether a subagent is still alive: there is no job store to key
+# and nothing for a cwd to mean. Passing either is REFUSED rather than ignored —
+# silently stripping a positional the caller meant is how a contract rots.
+# Only an operator removing the file resolves such a block.
 review_round_quarantine() {
-  local dir="${1:-}" q_id="${2:-}" outcome="${3:-}" mode="${4:-}" root="${5:-}"
+  local dir="${1:-}" q_id="${2:-}" outcome="${3:-}" mode="${4:-}" root="${5:-}" cwd="${6:-}"
 
   [ -n "$dir" ] && [ -d "$dir" ] || {
     review_error "review_round_quarantine: round dir not found: '${dir:-}'"
@@ -487,11 +507,20 @@ review_round_quarantine() {
         review_error "review_round_quarantine: mode codex-plugin requires a companion root — the resolving probe must go to the install that ran the job, never to a re-resolved one"
         return 2
       }
+      [ -n "$cwd" ] || {
+        review_error "review_round_quarantine: mode codex-plugin requires the job-store cwd — the companion keys its job store by git workspace root, so a probe without it asks the wrong store and reads 'No job found' for a live job"
+        return 2
+      }
       root="$(_review_canonical_dir "$root")"
+      cwd="$(_review_canonical_dir "$cwd")"
       ;;
     subagent)
       [ -z "$root" ] || {
         review_error "review_round_quarantine: mode subagent takes no companion root (got '$root')"
+        return 2
+      }
+      [ -z "$cwd" ] || {
+        review_error "review_round_quarantine: mode subagent takes no job-store cwd (got '$cwd') — no shell-reachable API can ask whether a subagent is alive, so there is no job store to key"
         return 2
       }
       ;;
@@ -527,6 +556,7 @@ review_round_quarantine() {
     printf 'mode %s\n' "$mode"
     printf 'at %s\n' "$(_review_iso_now)"
     [ -z "$root" ] || printf 'root %s\n' "$root"
+    [ -z "$cwd" ] || printf 'cwd %s\n' "$cwd"
   } > "$tmp"
   mv -f "$tmp" "$dir/quarantine"
 }
@@ -574,7 +604,7 @@ review_round_quarantine_resolve() {
   # allowed to resolve at all.
   #
   # Only RESOLVED blocks are removed, and the file goes only when none remain.
-  local tmp kept=0 resolved=0 mode q_id root st block line
+  local tmp kept=0 resolved=0 mode q_id root cwd st block line
   # SAME-DIR temp, so the rename below is atomic. A /tmp temp can land on a
   # different filesystem, where `mv` degrades to copy-then-unlink and a reader
   # can see a half-written record — which is read as "not quarantined" and the
@@ -582,29 +612,34 @@ review_round_quarantine_resolve() {
   tmp="$dir/.quarantine.resolve.$$"
   : > "$tmp" || return 2
 
-  # Read the file one block at a time. `mode`/`id`/`root` are reset per block,
-  # so a block missing a field cannot inherit the previous block's.
-  mode=""; q_id=""; root=""; block=""
+  # Read the file one block at a time. `mode`/`id`/`root`/`cwd` are reset per
+  # block, so a block missing a field cannot inherit the previous block's.
+  mode=""; q_id=""; root=""; cwd=""; block=""
   _resolve_flush() {
-    [ -n "$q_id" ] || { mode=""; root=""; block=""; return 0; }
+    [ -n "$q_id" ] || { mode=""; root=""; cwd=""; block=""; return 0; }
     local keep=1
     case "$mode" in
       codex-plugin)
-        if [ -n "$root" ]; then
-          # `$PWD` preserves this probe's pre-0055 behaviour EXACTLY — the
-          # helper used to send no `--cwd`, and the companion then resolved its
-          # store from its own process cwd. It is a placeholder, not a design:
-          # AC3a replaces it with the cwd recorded in the block, because a
-          # probe against a GUESSED workspace root answers `No job found` for a
-          # live job and the sweep would then reclaim the dir under a running
-          # reviewer.
-          st="$(review_codex_job_status "$root" "$q_id" "$PWD" 2>/dev/null || true)"
+        if [ -z "$root" ]; then
+          review_error "review_round_quarantine_resolve: block for '$q_id' records no companion root; cannot probe, retaining"
+        elif [ -z "$cwd" ]; then
+          # LEGACY block, written before AC3a. It is retained with a named
+          # diagnostic and NEVER probed against a guessed cwd: the companion
+          # keys its job store by git workspace root, so a guess answers `No
+          # job found` for a live job, this resolver would read that as
+          # terminal, and the sweep would delete a running reviewer's output
+          # path — which then surfaces as `subagent-no-output`, i.e. as the
+          # reviewer's fault. Retaining forever is the safe direction; saying
+          # so by name is what makes it an operator's decision rather than a
+          # silent leak. The writer now REFUSES to create this shape, so only
+          # genuinely pre-existing records reach here.
+          review_error "review_round_quarantine_resolve: quarantine-missing-cwd $q_id — this block predates the recorded job-store cwd, so its job cannot be probed without guessing a workspace root; retaining. Resolve it by confirming the job has stopped and removing $dir/quarantine"
+        else
+          st="$(review_codex_job_status "$root" "$q_id" "$cwd" 2>/dev/null || true)"
           if [ -n "$st" ] && _review_codex_job_terminal "$st"; then
             keep=0
             resolved=$((resolved + 1))
           fi
-        else
-          review_error "review_round_quarantine_resolve: block for '$q_id' records no companion root; cannot probe, retaining"
         fi
         ;;
       subagent)
@@ -619,7 +654,7 @@ review_round_quarantine_resolve() {
       printf '%s' "$block" >> "$tmp"
       kept=$((kept + 1))
     fi
-    mode=""; q_id=""; root=""; block=""
+    mode=""; q_id=""; root=""; cwd=""; block=""
   }
 
   while IFS= read -r line || [ -n "$line" ]; do
@@ -630,6 +665,8 @@ review_round_quarantine_resolve() {
       'mode '*)    mode="${line#mode }";    block="$block$line
 " ;;
       'root '*)    root="${line#root }";    block="$block$line
+" ;;
+      'cwd '*)     cwd="${line#cwd }";     block="$block$line
 " ;;
       *)           block="$block$line
 " ;;

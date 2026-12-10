@@ -2123,8 +2123,8 @@ mode = "codex-plugin"'
   make_companion_root "$TEST_DIR/root" 1.0.6
   local r="$TEST_DIR/round"
   mkdir -p "$r"
-  review_round_quarantine "$r" job_first  codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root"
-  review_round_quarantine "$r" job_second codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root"
+  review_round_quarantine "$r" job_first  codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root" "$TEST_DIR"
+  review_round_quarantine "$r" job_second codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root" "$TEST_DIR"
   [ "$(grep -c '^id ' "$r/quarantine")" -eq 2 ]
 
   # Probed in block order, so the sequence gives block 1 a terminal status and
@@ -2156,8 +2156,8 @@ mode = "codex-plugin"'
   make_companion_root "$TEST_DIR/root" 1.0.6
   local r="$TEST_DIR/round"
   mkdir -p "$r"
-  review_round_quarantine "$r" job_a codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root"
-  review_round_quarantine "$r" job_b codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root"
+  review_round_quarantine "$r" job_a codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root" "$TEST_DIR"
+  review_round_quarantine "$r" job_b codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root" "$TEST_DIR"
   export STUB_CODEX_STATUS_SEQUENCE='completed completed'
   run review_round_quarantine_resolve "$r"
   [ "$status" -eq 0 ]
@@ -2174,7 +2174,7 @@ mode = "codex-plugin"'
   make_companion_root "$TEST_DIR/root" 1.0.6
   local r="$TEST_DIR/round"
   mkdir -p "$r"
-  review_round_quarantine "$r" job_a codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root"
+  review_round_quarantine "$r" job_a codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root" "$TEST_DIR"
   review_round_quarantine "$r" agent_x subagent-stop-failed subagent
   # Even with the companion reporting terminal for the codex job, the subagent
   # block must survive: no shell-reachable API can say whether a subagent is
@@ -2232,7 +2232,7 @@ mode = "codex-plugin"'
   # valid roots cannot be told apart by behaviour. A MISSING field can.
   local r="$TEST_DIR/round"
   mkdir -p "$r"
-  review_round_quarantine "$r" job_a codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root"
+  review_round_quarantine "$r" job_a codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root" "$TEST_DIR"
   {
     printf '\n'
     printf 'id job_rootless\n'

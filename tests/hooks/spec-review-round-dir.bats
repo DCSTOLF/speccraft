@@ -679,7 +679,7 @@ q_field() {
   root="$TEST_DIR/root-a"
   make_companion_root "$root"
 
-  run review_round_quarantine "$d" task-abc123 codex-cancel-unconfirmed codex-plugin "$root"
+  run review_round_quarantine "$d" task-abc123 codex-cancel-unconfirmed codex-plugin "$root" "$REPO"
   [ "$status" -eq 0 ]
   [ -f "$d/quarantine" ]
 
@@ -706,7 +706,7 @@ q_field() {
 
   # Recorded CANONICAL: the probe later runs against this path, possibly long
   # after the symlink that named it has gone.
-  review_round_quarantine "$d" task-1 codex-cancel-unconfirmed codex-plugin "$link"
+  review_round_quarantine "$d" task-1 codex-cancel-unconfirmed codex-plugin "$link" "$REPO"
   [ "$(q_field "$d" root)" = "$(cd "$real" && pwd -P)" ]
 }
 
@@ -780,7 +780,7 @@ q_field() {
   local d
   d="$(review_round_dir_create spec 0054 600)"
   printf 'payload\n' > "$d/payload.md"
-  review_round_quarantine "$d" task-xyz codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root-a"
+  review_round_quarantine "$d" task-xyz codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root-a" "$REPO"
   printf 'expires_at 1\n' > "$d/lease"
 
   run review_round_sweep
@@ -810,7 +810,7 @@ q_field() {
   export STUB_CODEX_STATUS_SEQUENCE='running'
   local d
   d="$(review_round_dir_create spec 0054 600)"
-  review_round_quarantine "$d" task-xyz codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root-a"
+  review_round_quarantine "$d" task-xyz codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root-a" "$REPO"
   printf 'expires_at 1\n' > "$d/lease"
   age_dir "$d"
 
@@ -832,7 +832,7 @@ q_field() {
   export STUB_CODEX_STATUS_SEQUENCE='running'
   local d
   d="$(review_round_dir_create spec 0054 600)"
-  review_round_quarantine "$d" task-xyz codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root-a"
+  review_round_quarantine "$d" task-xyz codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root-a" "$REPO"
   printf 'expires_at 1\n' > "$d/lease"
 
   run review_round_sweep
@@ -856,7 +856,7 @@ q_field() {
   export STUB_CODEX_STATUS_SEQUENCE='running'
   local d
   d="$(review_round_dir_create spec 0054 600)"
-  review_round_quarantine "$d" task-xyz codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root-a"
+  review_round_quarantine "$d" task-xyz codex-cancel-unconfirmed codex-plugin "$TEST_DIR/root-a" "$REPO"
   printf 'expires_at 1\n' > "$d/lease"
 
   review_round_sweep >/dev/null
@@ -875,7 +875,7 @@ q_field() {
   d="$(review_round_dir_create spec 0054 600)"
   root="$TEST_DIR/root-live"
   make_companion_root "$root"
-  review_round_quarantine "$d" task-live codex-cancel-unconfirmed codex-plugin "$root"
+  review_round_quarantine "$d" task-live codex-cancel-unconfirmed codex-plugin "$root" "$REPO"
   printf 'expires_at 1\n' > "$d/lease"
 
   # The job is terminal now, so the quarantine's reason is gone.
@@ -896,7 +896,7 @@ q_field() {
   d="$(review_round_dir_create spec 0054 600)"
   root="$TEST_DIR/root-sweep-live"
   make_companion_root "$root"
-  review_round_quarantine "$d" task-sweep codex-cancel-unconfirmed codex-plugin "$root"
+  review_round_quarantine "$d" task-sweep codex-cancel-unconfirmed codex-plugin "$root" "$REPO"
   printf 'expires_at 1\n' > "$d/lease"
 
   # The row above calls review_round_quarantine_resolve itself and only then
@@ -922,7 +922,7 @@ q_field() {
   d="$(review_round_dir_create spec 0054 600)"
   root="$TEST_DIR/root-sweep-busy"
   make_companion_root "$root"
-  review_round_quarantine "$d" task-busy2 codex-cancel-unconfirmed codex-plugin "$root"
+  review_round_quarantine "$d" task-busy2 codex-cancel-unconfirmed codex-plugin "$root" "$REPO"
   printf 'expires_at 1\n' > "$d/lease"
 
   # The premise for the row above: probing must not have become "delete on any
@@ -986,7 +986,7 @@ q_field() {
   d="$(review_round_dir_create spec 0054 600)"
   root="$TEST_DIR/root-busy"
   make_companion_root "$root"
-  review_round_quarantine "$d" task-busy codex-cancel-unconfirmed codex-plugin "$root"
+  review_round_quarantine "$d" task-busy codex-cancel-unconfirmed codex-plugin "$root" "$REPO"
 
   export STUB_CODEX_STATUS_SEQUENCE='running'
   review_round_quarantine_resolve "$d" || rc=$?
@@ -1004,7 +1004,7 @@ q_field() {
   make_companion_root "$recorded"
   make_companion_root "$other"
 
-  review_round_quarantine "$d" task-rec codex-cancel-unconfirmed codex-plugin "$recorded"
+  review_round_quarantine "$d" task-rec codex-cancel-unconfirmed codex-plugin "$recorded" "$REPO"
 
   # NOW make re-resolution produce a DIFFERENT answer: installed_plugins.json
   # points only at `other`. An implementation that re-resolves instead of
@@ -1039,8 +1039,8 @@ q_field() {
   r2="$TEST_DIR/inst-2"
   make_companion_root "$r1"
   make_companion_root "$r2"
-  review_round_quarantine "$d1" job-one codex-cancel-unconfirmed codex-plugin "$r1"
-  review_round_quarantine "$d2" job-two codex-cancel-unconfirmed codex-plugin "$r2"
+  review_round_quarantine "$d1" job-one codex-cancel-unconfirmed codex-plugin "$r1" "$REPO"
+  review_round_quarantine "$d2" job-two codex-cancel-unconfirmed codex-plugin "$r2" "$REPO"
 
   export STUB_CODEX_STATUS_SEQUENCE='cancelled'
   review_round_quarantine_resolve "$d1" >/dev/null
@@ -1110,7 +1110,7 @@ q_field() {
     d="$(review_round_dir_create spec 0054 600)"
     printf 'payload\n' > "$d/payload.md"
     if [ "$outcome" = codex-cancel-unconfirmed ]; then
-      review_round_quarantine "$d" job-x "$outcome" codex-plugin "$TEST_DIR/root-a"
+      review_round_quarantine "$d" job-x "$outcome" codex-plugin "$TEST_DIR/root-a" "$REPO"
     else
       review_round_quarantine "$d" agent-x "$outcome" subagent
     fi
