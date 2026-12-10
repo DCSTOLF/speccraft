@@ -186,7 +186,13 @@ wrong home.
 New sibling `tests/hooks/spec-review-payload-floor.bats` holds the assertions;
 adding a row to `spec-review-payload.bats` itself would break AC10's pin.
 
-- [ ] T21 — RED: the three defects, pinned from the sibling (AC4, AC5, AC9)
+- [x] T21 — RED: the three defects, pinned from the sibling (AC4, AC5, AC9)
+  - red observed: 2 of 7 red — the superseded sentence (named at its line) and the compiled-default branch (diagnostic listing all three `REVIEW_MAX_ARGV_BYTES_DEFAULT` uses inside the arm). The extractor self-check, both mutation controls and the reproduction row are green, which is what makes the two reds mean something.
+  - ⚠ **two of my own traps, both caught by the controls I wrote to catch them.** Worth recording because they are the same class this spec exists to remove:
+    - **`grep -F` takes a bracket class LITERALLY.** The first draft spelled the self-match-avoiding needles `grep -qF 'archiv[e]'`, so two rows searched for text that exists nowhere and passed **vacuously**. The mutation control failed and said so. Bracket-escaped needles must use plain `grep -q`; only bracket-free needles may use `-F`.
+    - **a whole-file grep for `review_effective_limit argv` passed on line 958**, an unrelated row that tests that helper directly. **Fourth sighting of the whole-file-grep trap in this spec** (T10, T16, T42's predicate, here). Every assertion about the arm is now scoped to the arm's own extracted `@test` block.
+  - the block is located by a **marker inside it** (`largest_archived_spec`), never by its title: AC9 renames that title in T23, so a name anchor would break on the very fix it checks.
+  - an extractor self-check row comes first — without it all three scoped rows pass on an empty haystack the moment the marker moves or the closing brace is indented.
   - red observed: `spec-review-payload.bats:1520` still says "neither can a new archive entry"; `:1542` compares `$tiered` against `REVIEW_MAX_ARGV_BYTES_DEFAULT` while `:1543` asserts on `review_budget_check`, which reads the **effective** limit; `:1504`'s name says "argv" while `:1540` asserts the payload bound.
   - patterns are bracket-escaped so this file does not match itself; prose greps use a short distinctive `grep -F` on the single logical line, never a multi-word phrase a wrap can split.
   - the pre-fix misclassification is **reproduced inline and run** with an override above the live tiered size.
