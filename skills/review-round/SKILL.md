@@ -426,14 +426,25 @@ if ! review_responses_complete "$OUTCOMES"; then
   review_finalize_round "$DOC_DIR" "$QUORUM" "$OUTCOMES" "<KIND>" \
     .speccraft/agents.toml "$AUTHORS"
   # INERT round: report every refusal and every verdict obtained, and stop.
+elif [ "<KIND>" = code ]; then
+  # `code` writes nothing durable, so there is no candidate and the call takes
+  # SIX arguments. Passing a seventh is a named exit 2.
+  review_finalize_round "$DOC_DIR" "$QUORUM" "$OUTCOMES" code \
+    .speccraft/agents.toml "$AUTHORS"
 else
   CANDIDATE="$ROUND_DIR/review.candidate.md"
   # …have `cross-reviewer` write the synthesized review into $CANDIDATE…
-  # For KIND = code there is NO candidate: pass six arguments, not seven.
   review_finalize_round "$DOC_DIR" "$QUORUM" "$OUTCOMES" "<KIND>" \
     .speccraft/agents.toml "$AUTHORS" "$CANDIDATE"
 fi
 ```
+
+The `code` arm is a **branch in the fence**, not a note beside it. Review round
+2 on spec 0055's own publish-path diff caught the earlier version passing
+`"$CANDIDATE"` unconditionally with only a comment saying `code` takes six
+arguments: run as written with `KIND = code`, that fence exits 2 under the very
+refusal this spec added. A runbook a model EXECUTES cannot carry its contract
+in a comment the code contradicts.
 
 **Do NOT write `$DOC_DIR/review.md` yourself.** `review_finalize_round` is the
 only writer, and the ordering is the point: it validates the candidate's

@@ -88,6 +88,40 @@ parity() {
   }
 }
 
+# in_shell_with <shell> <extra-lib> <script> — `in_shell` plus one ADDITIONAL
+# lib sourced after `review.lib.sh`.
+#
+# `review.lib.sh` chains `review-round.lib.sh` and `review-codex.lib.sh`, so
+# their bodies are already in scope for `parity`. `commands/spec/new.lib.sh` is
+# NOT chained from anything — it is sourced directly by `commands/spec/new.md`
+# — so its helpers are invisible to the plain harness and a row calling them
+# would compare two identical "command not found" messages and PASS.
+in_shell_with() {
+  local sh="$1" extra="$2" script="$3" f="$TEST_DIR/probe-x.$$.sh"
+  {
+    printf '. %s\n' "$LIB"
+    [ -z "$extra" ] || printf '. %s\n' "$extra"
+    printf '%s\n' "$script"
+  } > "$f"
+  ( cd "$REPO" && "$sh" "$f" 2>&1 )
+}
+
+# parity_lib <extra-lib> <description> <script> — `parity` with an extra lib.
+parity_lib() {
+  local extra="$1" what="$2" script="$3" a b
+  require_zsh || return 1
+  a="$(in_shell_with bash "$extra" "$script")"
+  b="$(in_shell_with zsh  "$extra" "$script")"
+  [ "$a" = "$b" ] || {
+    echo "SHELL PARITY FAILURE: $what" >&2
+    echo "  bash: [$a]" >&2
+    echo "  zsh:  [$b]" >&2
+    return 1
+  }
+}
+
+NEWLIB() { printf '%s\n' "$PLUGIN_DIR/commands/spec/new.lib.sh"; }
+
 # ---------------------------------------------------------------------------
 # The parity harness must itself be able to fail. A harness that cannot
 # distinguish the shells would pass this whole file vacuously, which is exactly
@@ -574,4 +608,223 @@ printf "builder present=%s\n" "$([ -d "$p/.building-99999999999-bbbb" ] && echo 
       return 1
     }
   done
+}
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC10 — every helper THIS SPEC adds or changes, executed in both
+# shells. Not "the ones it adds": `review_round_sweep` is why that distinction
+# is normative, and the rows above are the scar.
+#
+# Each of these was exercised under zsh by hand during implementation and
+# agreed. That is explicitly NOT what AC10 asks for, and the scoped review
+# round was right to say so: a transcript in `tasks.md` stops being evidence
+# the moment anybody edits the function.
+# ---------------------------------------------------------------------------
+
+@test "the parity harness detects a difference in an extra lib too" {
+  require_zsh
+  # TWO things, because either alone leaves the extension able to pass
+  # vacuously.
+  #
+  # (1) the extra arm can FAIL at all.
+  run parity_lib "$(NEWLIB)" 'a deliberately shell-dependent probe' 'echo "${ZSH_VERSION:-no-zsh}"'
+  [ "$status" -ne 0 ] || {
+    echo "parity_lib reported parity on a script that cannot be equal" >&2
+    return 1
+  }
+  # (2) the extra lib is really IN SCOPE. Without this, every row below
+  # compares two identical "command not found" messages and passes.
+  local out
+  out="$(in_shell_with bash "$(NEWLIB)" 'command -v spec_new_next_id >/dev/null && echo in-scope || echo ABSENT')"
+  [ "$out" = "in-scope" ] || {
+    echo "spec_new_next_id is not in scope with the extra lib loaded: [$out]" >&2
+    return 1
+  }
+  out="$(in_shell_with zsh "$(NEWLIB)" 'command -v spec_new_next_id >/dev/null && echo in-scope || echo ABSENT')"
+  [ "$out" = "in-scope" ] || {
+    echo "spec_new_next_id is not in scope under zsh: [$out]" >&2
+    return 1
+  }
+}
+
+@test "spec_new_next_id agrees across shells" {
+  # The highest-risk shape in this spec for zsh: it iterates a list of ids.
+  # `for x in $list` iterates ONCE under zsh, so an archive-blind maximum and
+  # a reservation set would both collapse to one element — silently, with a
+  # plausible four-digit answer.
+  parity_lib "$(NEWLIB)" 'spec_new_next_id over an empty, a live and an archived tree' '
+mkdir -p t/specs t/specs/.archive/0009-f t/specs/0002-f
+printf -- "---\nid: 0009\nreserves-specs: [\"0010\"]\n---\n" > t/specs/.archive/0009-f/spec.md
+printf -- "---\nid: 0002\n---\n" > t/specs/0002-f/spec.md
+mkdir -p empty/specs
+printf "empty=%s\n"    "$(spec_new_next_id empty)"
+printf "mixed=%s\n"    "$(spec_new_next_id t)"
+printf "nospecs=%s\n"  "$(spec_new_next_id nosuchtree)"
+'
+}
+
+@test "spec_ids_for agrees across shells" {
+  parity_lib "$(NEWLIB)" 'spec_ids_for across both trees, duplicates included' '
+mkdir -p t/specs/0003-a t/specs/.archive/0003-a t/specs/.archive/0009-b
+for d in t/specs/0003-a t/specs/.archive/0003-a t/specs/.archive/0009-b; do
+  printf -- "---\nid: x\n---\n" > "$d/spec.md"
+done
+# SORTED for comparison: find order is filesystem order and is not a contract.
+printf "ids=%s\n"   "$(spec_ids_for t | sort | tr "\n" " ")"
+printf "count=%s\n" "$(spec_ids_for t | grep -c .)"
+printf "dupes=%s\n" "$(spec_ids_for t | sort | uniq -d | tr "\n" " ")"
+'
+}
+
+@test "spec_reserved_ids agrees across shells" {
+  parity_lib "$(NEWLIB)" 'spec_reserved_ids, frontmatter versus prose' '
+mkdir -p t/specs/.archive/0009-f t/specs/.archive/0007-p
+printf -- "---\nid: 0009\nreserves-specs: [\"0010\", \"0011\"]\n---\n" > t/specs/.archive/0009-f/spec.md
+{ printf -- "---\nid: 0007\n---\n\n"
+  printf "      reserves-specs: [\"0099\"] in prose\n"
+  printf "reserves-specs: [\"0098\"]\n"; } > t/specs/.archive/0007-p/spec.md
+printf "reserved=%s\n" "$(spec_reserved_ids t | sort | tr "\n" " ")"
+'
+}
+
+@test "review_reviewers_table_valid agrees across shells" {
+  parity 'review_reviewers_table_valid over all four candidate shapes' '
+printf "codex approve\nclaude-p approve\n" > o.txt
+printf "# R\n\n## Reviewers\n\n| Agent | Mode | Model | Vendor |\n| - | - | - | - |\n| codex | a | b | openai |\n| claude-p | a | b | anthropic |\n" > good.md
+printf "# R\n\n## Findings\n\nnone\n" > nosec.md
+printf "# R\n\n## Reviewers\n\n| Agent | Mode | Model |\n| - | - | - |\n| codex | a | b |\n" > novend.md
+printf "# R\n\n## Reviewers\n\n| Agent | Mode | Model | Vendor |\n| - | - | - | - |\n| codex | a | b | openai |\n" > miss.md
+for f in good nosec novend miss; do
+  printf "%s=%s\n" "$f" "$(review_reviewers_table_valid "$f.md" o.txt)"
+done
+'
+}
+
+@test "review_record_dispatch_outcome agrees across shells" {
+  parity 'review_record_dispatch_outcome on a real token, a quoting verdict and silence' '
+printf "failed codex-quarantine-failed job-7\n" > tok.out
+printf "The round may print failed codex-quarantine-failed when a write fails.\n" > quote.out
+: > empty.out
+for f in tok quote empty; do
+  : > oc.txt
+  rc=0; review_record_dispatch_outcome ag "$f.out" oc.txt || rc=$?
+  printf "%s rc=%s recorded=[%s]\n" "$f" "$rc" "$(cat oc.txt | tr "\n" "|")"
+done
+'
+}
+
+@test "review_round_quarantine agrees across shells" {
+  parity 'review_round_quarantine: refusals, a write, and idempotence' '
+rc=0; out="$(review_round_quarantine "" id1 codex-cancel-unconfirmed codex-plugin 2>&1)" || rc=$?
+printf "nodir rc=%s named=%s\n" "$rc" "$(printf "%s" "$out" | grep -c "review_round_quarantine")"
+rc=0; out="$(review_round_quarantine . id1 codex-cancel-unconfirmed bogus-mode 2>&1)" || rc=$?
+printf "badmode rc=%s\n" "$rc"
+d="$(review_round_dir_create spec 0055 600)"
+rc=0; review_round_quarantine "$d" job-1 codex-cancel-unconfirmed codex-plugin /r /c >/dev/null 2>&1 || rc=$?
+printf "write rc=%s blocks=%s\n" "$rc" "$(grep -c "^id " "$d/quarantine")"
+rc=0; review_round_quarantine "$d" job-1 codex-cancel-unconfirmed codex-plugin /r /c >/dev/null 2>&1 || rc=$?
+printf "idem rc=%s blocks=%s\n" "$rc" "$(grep -c "^id " "$d/quarantine")"
+rc=0; review_round_quarantine "$d" job-2 codex-cancel-unconfirmed codex-plugin /r /c >/dev/null 2>&1 || rc=$?
+printf "second rc=%s blocks=%s cwd=%s\n" "$rc" "$(grep -c "^id " "$d/quarantine")" "$(grep -c "^cwd " "$d/quarantine")"
+'
+}
+
+@test "_review_codex_round_dir_live agrees across shells" {
+  parity '_review_codex_round_dir_live over all four refusal clauses' '
+rc=0; _review_codex_round_dir_live /nonexistent >/dev/null 2>&1 || rc=$?
+printf "missing rc=%s\n" "$rc"
+d="$(review_round_dir_create spec 0055 600)"
+rc=0; _review_codex_round_dir_live "$d" >/dev/null 2>&1 || rc=$?
+printf "live rc=%s\n" "$rc"
+ln -s "$d" linkdir
+rc=0; _review_codex_round_dir_live linkdir >/dev/null 2>&1 || rc=$?
+printf "symlink rc=%s\n" "$rc"
+mkdir -p outside
+rc=0; _review_codex_round_dir_live outside >/dev/null 2>&1 || rc=$?
+printf "notchild rc=%s\n" "$rc"
+printf "1\n" > "$d/lease"
+rc=0; _review_codex_round_dir_live "$d" >/dev/null 2>&1 || rc=$?
+printf "expired rc=%s\n" "$rc"
+'
+}
+
+@test "review_codex_cancel_unconfirmed agrees across shells" {
+  # ⚠ THE FIRST DRAFT OF THIS PROBE FELL INTO THE VERY CLASS THIS FILE EXISTS
+  # FOR. It looped `for args in "" "d" "d j" ...` and called
+  # `review_codex_cancel_unconfirmed $args` unquoted — and zsh does not
+  # word-split an unquoted expansion, so zsh passed ONE argument "d j" where
+  # bash passed two. It reported a parity failure in the function when the
+  # difference was in the probe. Each arity is now spelled out as a separate
+  # call with explicit arguments, so the probe cannot depend on splitting.
+  parity 'review_codex_cancel_unconfirmed: arg refusals and the vanished-dir token' '
+probe() {
+  label="$1"; shift
+  rc=0; out="$(review_codex_cancel_unconfirmed "$@" 2>&1)" || rc=$?
+  printf "%s rc=%s named=%s\n" "$label" "$rc" \
+    "$(printf "%s" "$out" | grep -c "review_codex_cancel_unconfirmed")"
+}
+probe none
+probe dir-only d
+probe dir-job d j
+probe dir-job-root d j r
+rc=0; out="$(review_codex_cancel_unconfirmed /nonexistent job-9 /r /c 2>/dev/null)" || rc=$?
+printf "vanished rc=%s token=[%s]\n" "$rc" "$out"
+'
+}
+
+@test "_review_install_review agrees across shells" {
+  # Added after review round 2 named it as an AC10 gap: the installer was
+  # shipped without a parity row, and bats runs under bash.
+  parity '_review_install_review: publish, overwrite, and leave no temp behind' '
+mkdir -p d
+printf "prior\n" > d/review.md
+printf "new\n"   > cand.md
+rc=0; _review_install_review d/review.md cand.md || rc=$?
+printf "install rc=%s content=%s temps=%s\n" "$rc" "$(cat d/review.md)" \
+  "$(ls -A d | grep -c "^\.review\.")"
+printf "second\n" > cand2.md
+rc=0; _review_install_review d/review.md cand2.md || rc=$?
+printf "overwrite rc=%s content=%s temps=%s\n" "$rc" "$(cat d/review.md)" \
+  "$(ls -A d | grep -c "^\.review\.")"
+rc=0; _review_install_review "" x >/dev/null 2>&1 || rc=$?
+printf "noargs rc=%s\n" "$rc"
+rc=0; _review_install_review d/review.md /nonexistent >/dev/null 2>&1 || rc=$?
+printf "nosrc rc=%s content=%s temps=%s\n" "$rc" "$(cat d/review.md)" \
+  "$(ls -A d | grep -c "^\.review\.")"
+'
+}
+
+@test "review_finalize_round with a staged candidate agrees across shells" {
+  # The changed function itself, on BOTH its new paths — refused and accepted.
+  # `speccraft-state` is stubbed, so the probe exercises the lib rather than
+  # the binary, and the two shells are compared on the same stub.
+  parity 'review_finalize_round: a refused and an accepted staged publish' '
+mkdir -p stub spec
+cat > stub/speccraft-state <<"EOS"
+#!/usr/bin/env bash
+case "$1" in
+  find-root) printf "%s\n" "$PWD" ;;
+  review-snapshot) printf "%s\n" "2222222222222222222222222222222222222222222222222222222222222222" ;;
+esac
+exit 0
+EOS
+chmod +x stub/speccraft-state
+PATH="$PWD/stub:$PATH"
+printf "codex approve\nclaude-p approve\n" > oc.txt
+printf "# S\n" > spec/spec.md
+printf "prior\n" > spec/review.md
+printf "# S\n" > spec/review-snapshot.md
+printf "# R\n\n## Findings\n\nnone\n" > bad.md
+printf "# R\n\n## Reviewers\n\n| Agent | Mode | Model | Vendor |\n| - | - | - | - |\n| codex | cli | inherit | openai |\n| claude-p | cli | inherit | anthropic |\n" > good.md
+rc=0; out="$(review_finalize_round spec 1 oc.txt spec "" "" bad.md 2>/dev/null)" || rc=$?
+printf "refused rc=%s synth=[%s] review=%s\n" "$rc" \
+  "$(printf "%s\n" "$out" | grep "^synthesis:")" "$(cat spec/review.md)"
+printf "%s\n" "$out" | grep -E "^(responses_complete|approval_quorum_met|status):"
+rc=0; out="$(review_finalize_round spec 1 oc.txt spec "" "" good.md 2>/dev/null)" || rc=$?
+printf "accepted rc=%s synth=[%s] review=%s\n" "$rc" \
+  "$(printf "%s\n" "$out" | grep "^synthesis:")" "$(head -1 spec/review.md)"
+printf "%s\n" "$out" | grep -E "^status:"
+rc=0; review_finalize_round spec 1 oc.txt code "" "" good.md >/dev/null 2>&1 || rc=$?
+printf "code-with-candidate rc=%s\n" "$rc"
+'
 }

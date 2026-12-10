@@ -1703,35 +1703,113 @@ two_approvals() {
   return 0
 }
 
+# finalize_arg_count <file> — the number of positional arguments the LAST
+# fenced `review_finalize_round` call in <file> passes.
+#
+# Review round 2 on this diff rejected the name-grep version of the row below:
+# `grep -qF 'review.candidate.md'` passes on a command body that assigns
+# CANDIDATE and still calls finalize with SIX arguments. The repo's own
+# convention — "a feature behind an optional argument needs a test that the
+# SHIPPED CALLERS pass it" — exists because of exactly that failure in 0054.
+finalize_arg_count() {
+  awk '
+    /review_finalize_round/ { buf = $0; while (buf ~ /\\$/) { sub(/\\$/, "", buf); getline nl; buf = buf nl } last = buf }
+    END {
+      if (last == "") { print -1; exit }
+      n = split(last, w, /[[:space:]]+/)
+      c = 0
+      for (i = 1; i <= n; i++) {
+        if (w[i] == "" ) continue
+        if (w[i] ~ /review_finalize_round/) { seen = 1; continue }
+        if (seen && w[i] !~ /^#/) c++
+      }
+      print c
+    }' "$1"
+}
+
 @test "each of the four review commands passes a staged synthesis rather than writing review.md directly" {
   # The ONLY thing standing between AC9b and spec 0054's "shipped dead"
   # failure, where a capability switched on by new arguments shipped unused
   # past nine review rounds because not one call site passed them.
-  local f n=0 missing=""
+  #
+  # So the ARGUMENT COUNT is checked, not the presence of a name. A body that
+  # assigns CANDIDATE and still calls finalize with six arguments must fail.
+  local f n=0 missing="" short="" p argc
   for f in review.md ../arch/review.md ../pm/review.md; do
-    local p="$PLUGIN_DIR/commands/spec/$f"
+    p="$PLUGIN_DIR/commands/spec/$f"
     [ -f "$p" ] || { echo "missing command body: $p" >&2; return 1; }
     n=$((n + 1))
     grep -qF 'review.candidate.md' "$p" || missing="$missing $f"
+    argc="$(finalize_arg_count "$p")"
+    [ "$argc" -eq 7 ] || short="$short $f(argc=$argc)"
   done
   [ "$n" -eq 3 ] || { echo "expected 3 publishing commands, saw $n" >&2; return 1; }
-  [ -z "$missing" ] || {
-    echo "these commands do not stage a candidate:$missing" >&2
+  [ -z "$missing" ] || { echo "these commands do not stage a candidate:$missing" >&2; return 1; }
+  [ -z "$short" ] || {
+    echo "these commands call review_finalize_round without the 7th argument:$short" >&2
+    echo "assigning CANDIDATE is not passing it" >&2
     return 1
   }
+
   # review-code is the fourth and is OUT of reach by the AC's own words: no
   # review.md, no snapshot, no status. It must NOT stage one.
-  grep -qF 'review.candidate.md' "$PLUGIN_DIR/commands/spec/review-code.md" && {
+  #
+  # ⚠ EXISTENCE FIRST. Review round 2 caught the earlier form being inert in
+  # one direction: `grep -qF ... && { fail }` exits 2 when the file is missing
+  # or renamed, and a non-zero grep SATISFIES the negative — so deleting
+  # review-code.md would have made this row pass.
+  local rc="$PLUGIN_DIR/commands/spec/review-code.md"
+  [ -f "$rc" ] || {
+    echo "commands/spec/review-code.md is absent, so the negative below would" >&2
+    echo "pass on a missing file rather than on a correct one" >&2
+    return 1
+  }
+  grep -qF 'review.candidate.md' "$rc" && {
     echo "review-code stages a candidate, but it writes nothing durable" >&2
     return 1
   }
+  [ "$(finalize_arg_count "$rc")" -le 6 ] || {
+    echo "review-code passes a 7th argument to finalize, which is a named exit 2" >&2
+    return 1
+  }
+
   # And the runbook must stage it too, or three of the four commands follow a
   # runbook that still writes review.md itself — the 0054 drift class.
   grep -qF 'review.candidate.md' "$RUNBOOK" || {
     echo "the shared runbook does not stage a candidate" >&2
     return 1
   }
+  # The runbook's `code` arm must be a BRANCH, not a comment: run as written
+  # with KIND = code, an unconditional 7th argument exits 2.
+  grep -qE '^elif \[ "<KIND>" = code \]; then' "$RUNBOOK" || {
+    echo "the runbook has no per-KIND branch, so its own fence would exit 2" >&2
+    echo "when run with KIND = code" >&2
+    return 1
+  }
   return 0
+}
+
+@test "cross-reviewer is told to write the candidate, never the live review.md" {
+  # The synthesizer is the other half of AC9b and was MISSED by the first
+  # attempt: the agent definition still said to write `review.md`, so an agent
+  # following its own definition overwrote the durable document BEFORE finalize
+  # ran — and finalize then failed on the absent candidate while an unvalidated
+  # review was already live. The spec-0054 drift class, agent versus runbook.
+  local a="$PLUGIN_DIR/agents/cross-reviewer.md"
+  [ -f "$a" ] || { echo "agents/cross-reviewer.md is absent" >&2; return 1; }
+  grep -qF 'CANDIDATE' "$a" || {
+    echo "cross-reviewer.md never mentions the candidate path" >&2
+    return 1
+  }
+  grep -qE '^5\. \*\*Write `\$CANDIDATE`\*\*' "$a" || {
+    echo "cross-reviewer.md step 5 does not direct the write to \$CANDIDATE:" >&2
+    grep -nE '^5\.' "$a" >&2
+    return 1
+  }
+  grep -qF 'Never write `<doc-dir>/review.md` yourself' "$a" || {
+    echo "cross-reviewer.md does not forbid writing the live review.md" >&2
+    return 1
+  }
 }
 
 @test "removing the table validation lets the omitted-section case through" {
@@ -1753,6 +1831,165 @@ two_approvals() {
   grep -qF 'NEW-SYNTHESIS-MARKER' "$SPEC_DIR/review.md" || {
     echo "the unvalidated candidate was still not installed, so the install" >&2
     echo "path and the validation are not independent and this control is weak" >&2
+    return 1
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Spec 0055 review round 2 — remediation of the AC9a/AC9b diff itself.
+#
+# The scoped round over the publish path found the first validator "only
+# partly met AC9a", and it was right on every count below. These rows pin the
+# widened contract.
+# ---------------------------------------------------------------------------
+
+# reviewers_table <header-row> <body-rows...> — a candidate whose `## Reviewers`
+# table is exactly as given, so a row can vary ONE thing about the rendering.
+reviewers_table() {
+  local f="$TEST_DIR/rt.md" h="$1"; shift
+  {
+    printf '# Review\n\nNEW-SYNTHESIS-MARKER\n\n## Reviewers\n\n'
+    printf '%s\n' "$h"
+    printf '%s\n' "$@"
+  } > "$f"
+  printf '%s\n' "$f"
+}
+
+# A registry whose values are KNOWN, so a cell can be compared with one.
+agents_toml() {
+  local f="$TEST_DIR/agents.toml"
+  cat > "$f" <<'TOML'
+[defaults]
+review_quorum = 1
+[[agents]]
+name = "codex"
+mode = "cli"
+cmd = ["codex", "exec"]
+input = "stdin"
+[[agents]]
+name = "claude-p"
+mode = "cli"
+cmd = ["claude", "-p"]
+input = "stdin"
+TOML
+  printf '%s\n' "$f"
+}
+
+@test "a Reviewers table with a Vendor column but no Mode or Model is refused by column name" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  local oc; oc="$(two_approvals)"
+  # The exact shape round 2 demonstrated publishes under the first validator.
+  local c; c="$(reviewers_table '| Agent | Vendor |' '| --- | --- |' '| codex | openai |' '| claude-p | anthropic |')"
+  [ "$(review_reviewers_table_valid "$c" "$oc")" = "reviewers-table-missing-column Mode" ] || {
+    echo "got: $(review_reviewers_table_valid "$c" "$oc")" >&2
+    return 1
+  }
+  c="$(reviewers_table '| Agent | Mode | Vendor |' '| - | - | - |' '| codex | cli | openai |' '| claude-p | cli | anthropic |')"
+  [ "$(review_reviewers_table_valid "$c" "$oc")" = "reviewers-table-missing-column Model" ] || {
+    echo "got: $(review_reviewers_table_valid "$c" "$oc")" >&2
+    return 1
+  }
+}
+
+@test "a Reviewers row with empty cells is refused, naming the agent and the column" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  local oc c; oc="$(two_approvals)"
+  # Round 2's own example: `| codex | |` returned ok and was published.
+  c="$(reviewers_table '| Agent | Mode | Model | Vendor |' '| - | - | - | - |' '| codex |  |  |  |' '| claude-p | cli | inherit | anthropic |')"
+  [ "$(review_reviewers_table_valid "$c" "$oc")" = "reviewers-table-empty-cell codex Mode" ] || {
+    echo "got: $(review_reviewers_table_valid "$c" "$oc")" >&2
+    return 1
+  }
+}
+
+@test "a Reviewers row naming the WRONG vendor is refused when the registry is supplied" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  local oc t c; oc="$(two_approvals)"; t="$(agents_toml)"
+  c="$(reviewers_table '| Agent | Mode | Model | Vendor |' '| - | - | - | - |' \
+        '| codex | cli | inherit | WRONGVENDOR |' '| claude-p | cli | inherit | anthropic |')"
+  local got; got="$(review_reviewers_table_valid "$c" "$oc" "$t")"
+  case "$got" in
+    'reviewers-table-wrong-value codex Vendor WRONGVENDOR '*) : ;;
+    *) echo "a wrong vendor was accepted or misreported: '$got'" >&2; return 1 ;;
+  esac
+  # Without the registry the structural checks still pass — a caller that
+  # cannot supply one must not be refused for lack of it.
+  [ "$(review_reviewers_table_valid "$c" "$oc")" = "ok" ] || {
+    echo "the registry-free call refused a structurally valid table" >&2
+    return 1
+  }
+}
+
+@test "the three equivalent GFM pipe renderings are all accepted" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  local oc c; oc="$(two_approvals)"
+  # Round 2: the first validator REFUSED two of these three, and a refusal
+  # blocks publish and leaves status at draft — so an approving round went
+  # unpublished over a formatting difference that renders identically.
+  c="$(reviewers_table '| Agent | Mode | Model | Vendor |' '| - | - | - | - |' '| codex | cli | inherit | openai |' '| claude-p | cli | inherit | anthropic |')"
+  [ "$(review_reviewers_table_valid "$c" "$oc")" = "ok" ] || { echo "canonical form refused" >&2; return 1; }
+
+  c="$(reviewers_table '| Agent | Mode | Model | Vendor' '| - | - | - | -' '| codex | cli | inherit | openai' '| claude-p | cli | inherit | anthropic')"
+  [ "$(review_reviewers_table_valid "$c" "$oc")" = "ok" ] || {
+    echo "no-trailing-pipe form refused: $(review_reviewers_table_valid "$c" "$oc")" >&2
+    return 1
+  }
+
+  c="$(reviewers_table 'Agent | Mode | Model | Vendor' '- | - | - | -' 'codex | cli | inherit | openai' 'claude-p | cli | inherit | anthropic')"
+  [ "$(review_reviewers_table_valid "$c" "$oc")" = "ok" ] || {
+    echo "no-leading-pipe form refused: $(review_reviewers_table_valid "$c" "$oc")" >&2
+    return 1
+  }
+}
+
+@test "an agent name containing regex metacharacters is matched literally" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  # Round 2's suggestion: interpolating the name into `grep -E` means
+  # `gpt-5.4` matches `gpt-5X4`, so a genuinely absent reviewer passes.
+  local oc="$TEST_DIR/oc-meta.txt"
+  printf 'gpt-5.4 approve\n' > "$oc"
+  local c; c="$(reviewers_table '| Agent | Mode | Model | Vendor |' '| - | - | - | - |' '| gpt-5X4 | cli | inherit | openai |')"
+  [ "$(review_reviewers_table_valid "$c" "$oc")" = "reviewers-table-missing-agent gpt-5.4" ] || {
+    echo "the dot was treated as a wildcard: $(review_reviewers_table_valid "$c" "$oc")" >&2
+    return 1
+  }
+  c="$(reviewers_table '| Agent | Mode | Model | Vendor |' '| - | - | - | - |' '| gpt-5.4 | cli | inherit | openai |')"
+  [ "$(review_reviewers_table_valid "$c" "$oc")" = "ok" ] || {
+    echo "the literal name was not matched: $(review_reviewers_table_valid "$c" "$oc")" >&2
+    return 1
+  }
+}
+
+@test "the snapshot write happens BEFORE the candidate is installed" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  # Round 2: the first version installed review.md first, so a FAILING
+  # snapshot write reported "review.md left unchanged" while the new review.md
+  # was already live — a partially committed round with a lying diagnostic.
+  # Make the snapshot write fail and assert the message is TRUE.
+  cat > "$TEST_DIR/stub/speccraft-state" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$SEAM_LOG"
+case "$1" in
+  find-root)       printf '%s\n' "$STUB_ROOT"; exit 0 ;;
+  review-snapshot) echo "snapshot boom" >&2; exit 1 ;;
+esac
+exit 0
+STUB
+  chmod +x "$TEST_DIR/stub/speccraft-state"
+  cp "$SPEC_DIR/review.md" "$TEST_DIR/review.before"
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate well-formed)"
+  [ "$status" -ne 0 ]
+  cmp -s "$TEST_DIR/review.before" "$SPEC_DIR/review.md" || {
+    echo "review.md was replaced even though the snapshot write failed, so the" >&2
+    echo "'left unchanged' diagnostic would be a lie" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qF 'review.md left unchanged' || {
+    echo "the failure does not state what was left alone:" >&2
+    printf '%s\n' "$output" >&2
     return 1
   }
 }

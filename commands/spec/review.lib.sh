@@ -485,6 +485,182 @@ review_approval_quorum_met() {
 # parameter expansion, so a loop form answers "no" to every kind on macOS.
 REVIEW_ROUND_KINDS="spec design brief code"
 
+# review_reviewers_table_valid <candidate> <outcomes> [<registry>] — `ok`, or
+# one named reason, on STDOUT. Returns 0 for both; only a caller error is
+# non-zero.
+#
+# Same convention as `review_budget_check`: the verdict is DATA the caller
+# branches on, not an exit status. And `ok` is a PROCEED TOKEN — it must never
+# be written into an outcomes file. In spec 0054 a recorded `ok` hit the
+# unknown-token arm of `_review_outcome_kind` and aborted every successful
+# subagent round at its first predicate.
+#
+# Reasons: `reviewers-table-missing`, `reviewers-table-no-vendor-column`,
+# `reviewers-table-missing-column <name>`,
+# `reviewers-table-missing-agent <agent>`,
+# `reviewers-table-empty-cell <agent> <column>`,
+# `reviewers-table-wrong-value <agent> <column> <table> <expected>`.
+#
+# WHY THIS IS ON THE WRITE PATH and not in a fixture test. The
+# `cross-reviewer` template already REQUIRED the `## Reviewers` table. The
+# agent omitted it anyway on spec 0055's own round 1 — and omitted it nowhere
+# else but the one place that counts. A row asserting the table over a sample
+# file passes while a live round still persists an incomplete artifact, which
+# is testing the thing that was never broken.
+#
+# SCOPE WIDENED after review round 2 on this very diff, which found the first
+# version "only partly met AC9a": it checked for a `Vendor` header cell and
+# that each verdict-returning agent appeared as some row's first cell, so a
+# table with header `| Agent | Vendor |` and rows `| codex | |` published
+# happily, and a row naming the WRONG vendor passed too. Spec 0054 AC23 is the
+# per-reviewer `Mode | Model | Vendor` table, and AC9a asks for it to be
+# validated AGAINST THE ROUND REPORT. So all three columns are required, cells
+# may not be empty, and — when the registry is supplied — each cell is compared
+# with the value `review_finalize_round` itself reports.
+review_reviewers_table_valid() {
+  local cand="${1:-}" out="${2:-}" toml="${3:-}"
+  local section header agent outcome rest kind col want got model row
+  # EVERY local declared here, once. ⚠ `local row` was originally inside the
+  # while loop below, and zsh's `typeset` PRINTS an already-declared parameter
+  # — so on the second iteration the function emitted `row='| codex | … |'` on
+  # STDOUT and the caller read that as the verdict instead of `ok`. Found by
+  # the AC10 parity rows, not by 1200 green bats rows, because bats runs under
+  # bash. Re-declaring a local in a loop is now banned in this file.
+  [ -n "$cand" ] || { review_error "review_reviewers_table_valid: candidate path required"; return 2; }
+  [ -f "$cand" ] || { review_error "review_reviewers_table_valid: candidate not found: '$cand'"; return 2; }
+  [ -n "$out" ]  || { review_error "review_reviewers_table_valid: outcomes path required"; return 2; }
+  [ -f "$out" ]  || { review_error "review_reviewers_table_valid: outcomes not found: '$out'"; return 2; }
+
+  # The section is extracted by its COLUMN-0 heading and ends at the next
+  # `##`, so the checks below run against the table itself. A whole-file grep
+  # for `Vendor` would be satisfied by the word appearing anywhere — including
+  # in a sentence explaining that the vendor could not be determined.
+  #
+  # Rows are NORMALISED to `|cell|cell|` on the way out: surrounding whitespace
+  # stripped, and a leading and trailing pipe guaranteed. Review round 2 showed
+  # the un-normalised matcher REFUSED two renderings that are valid GFM and
+  # render identically — a header with no trailing pipe
+  # (`| Agent | Mode | Model | Vendor`) and one with no leading pipe
+  # (`Agent | Mode | Model | Vendor`). Refusing those is not a safe direction:
+  # finalize returns non-zero and leaves `status` at draft, so an APPROVING
+  # round would go unpublished over a formatting difference.
+  section="$(awk '
+    /^##[[:space:]]+Reviewers/ { ins = 1; next }
+    ins && /^##[[:space:]]/    { exit }
+    !ins                       { next }
+    {
+      line = $0
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      if (line == "") next
+      if (line !~ /\|/) { print line; next }
+      if (line !~ /^\|/) line = "|" line
+      if (line !~ /\|$/) line = line "|"
+      print line
+    }
+  ' "$cand")"
+  [ -n "$(printf '%s' "$section" | tr -d '[:space:]')" ] || {
+    printf 'reviewers-table-missing\n'
+    return 0
+  }
+
+  header="$(printf '%s\n' "$section" | grep -E '^\|' | head -1)"
+  [ -n "$header" ] || { printf 'reviewers-table-missing\n'; return 0; }
+
+  # ALL THREE columns of AC23's table, not just Vendor. `Vendor` keeps its own
+  # dedicated reason because it is the one AC23a's single_vendor_approval
+  # depends on and the one the first version checked.
+  printf '%s\n' "$header" | grep -qE '\|[[:space:]]*Vendor[[:space:]]*\|' || {
+    printf 'reviewers-table-no-vendor-column\n'
+    return 0
+  }
+  for col in Mode Model; do
+    printf '%s\n' "$header" | grep -qE "\\|[[:space:]]*${col}[[:space:]]*\\|" || {
+      printf 'reviewers-table-missing-column %s\n' "$col"
+      return 0
+    }
+  done
+
+  # Every agent that returned a VERDICT must be named, with non-empty cells.
+  # Non-verdicts are deliberately not required: a refusal or a timeout is
+  # reported in the round's own output, and demanding a table row for a
+  # reviewer that never answered would make an incomplete round unpublishable
+  # for the wrong reason.
+  while IFS=' ' read -r agent outcome rest || [ -n "$agent" ]; do
+    [ -n "$agent" ] || continue
+    kind="$(_review_outcome_kind "$outcome" 2>/dev/null)" || continue
+    [ "$kind" = verdict ] || continue
+
+    # Matched with awk on the FIRST CELL, never by interpolating the name into
+    # a `grep -E` pattern: review round 2 noted that an agent named `gpt-5.4`
+    # or `a+b` would otherwise be treated as a regex, so `gpt-5X4` would match
+    # and a genuinely absent reviewer could pass.
+    row="$(printf '%s\n' "$section" | awk -v a="$agent" -F'|' '
+      NF >= 2 {
+        c = $2
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", c)
+        if (c == a) { print; exit }
+      }')"
+    [ -n "$row" ] || {
+      printf 'reviewers-table-missing-agent %s\n' "$agent"
+      return 0
+    }
+
+    for col in Mode Model Vendor; do
+      got="$(_review_table_cell "$header" "$row" "$col")"
+      [ -n "$got" ] || {
+        printf 'reviewers-table-empty-cell %s %s\n' "$agent" "$col"
+        return 0
+      }
+      # VALIDATED AGAINST THE ROUND REPORT, which is what AC9a asks for and
+      # what the first version omitted entirely: without this a row naming the
+      # wrong vendor publishes. Only possible with the registry, so a caller
+      # that passes none still gets the structural checks above.
+      [ -n "$toml" ] || continue
+      case "$col" in
+        Mode)   want="$(review_agent_mode   "$toml" "$agent" 2>/dev/null || printf 'unknown')" ;;
+        Vendor) want="$(review_agent_vendor "$toml" "$agent" 2>/dev/null || printf 'unknown')" ;;
+        Model)  model="$(review_agent_field "$toml" "$agent" model 2>/dev/null)" || model=""
+                want="${model:-inherit}" ;;
+      esac
+      [ "$got" = "$want" ] || {
+        printf 'reviewers-table-wrong-value %s %s %s %s\n' "$agent" "$col" "$got" "$want"
+        return 0
+      }
+    done
+  done < "$out"
+
+  printf 'ok\n'
+}
+
+# _review_table_cell <header-row> <data-row> <column-name> — the data row's
+# cell under <column-name>. Empty when the column is absent.
+#
+# Index-based rather than positional guesswork: the column order in AC23's
+# table is a rendering choice, and a validator that assumed one would silently
+# compare the wrong cell against the wrong expectation.
+_review_table_cell() {
+  printf '%s\n%s\n' "$1" "$2" | awk -v col="$3" -F'|' '
+    function trim(x) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", x); return x }
+    NR == 1 { for (i = 2; i < NF; i++) if (trim($i) == col) { idx = i } next }
+    NR == 2 && idx { print trim($idx) }
+  '
+}
+
+# _review_install_review <dest> <src> — publish a validated candidate.
+#
+# Same-dir temp + rename, so a reader never sees a half-written review.md and
+# the previous one survives a failed copy intact. `mktemp` in the destination
+# directory rather than a pid-named path: same filesystem is what makes the
+# rename atomic, and a pid-derived name is a coupling tests end up depending on.
+_review_install_review() {
+  local dest="${1:-}" src="${2:-}" dir tmp
+  [ -n "$dest" ] && [ -n "$src" ] || return 2
+  dir="$(dirname -- "$dest")"
+  tmp="$(mktemp "$dir/.review.XXXXXX")" || return 1
+  cat -- "$src" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
+}
+
 # review_finalize_round <doc-dir> <quorum> <outcomes-file> [<kind>]
 # — the ONLY place a review round performs a durable write. Emits the round
 # report on stdout and returns 0 whether or not the round was productive: a
@@ -521,86 +697,6 @@ REVIEW_ROUND_KINDS="spec design brief code"
 # An unrecognised kind is exit 2 with the word named, NOT a fall-through to
 # `spec`: a typo'd kind must not earn the spec lane's durable writes against a
 # directory that is not a spec dir.
-# review_reviewers_table_valid <candidate> <outcomes> — `ok`, or one named
-# reason, on STDOUT. Returns 0 for both; only a caller error is non-zero.
-#
-# Same convention as `review_budget_check`: the verdict is DATA the caller
-# branches on, not an exit status. And `ok` is a PROCEED TOKEN — it must never
-# be written into an outcomes file. In spec 0054 a recorded `ok` hit the
-# unknown-token arm of `_review_outcome_kind` and aborted every successful
-# subagent round at its first predicate.
-#
-# Reasons: `reviewers-table-missing`, `reviewers-table-no-vendor-column`,
-# `reviewers-table-missing-agent <agent>`.
-#
-# WHY THIS IS ON THE WRITE PATH and not in a fixture test. The
-# `cross-reviewer` template already REQUIRED the `## Reviewers` table. The
-# agent omitted it anyway on spec 0055's own round 1 — and omitted it nowhere
-# else but the one place that counts. A row asserting the table over a sample
-# file passes while a live round still persists an incomplete artifact, which
-# is testing the thing that was never broken.
-review_reviewers_table_valid() {
-  local cand="${1:-}" out="${2:-}" section header agent outcome rest kind
-  [ -n "$cand" ] || { review_error "review_reviewers_table_valid: candidate path required"; return 2; }
-  [ -f "$cand" ] || { review_error "review_reviewers_table_valid: candidate not found: '$cand'"; return 2; }
-  [ -n "$out" ]  || { review_error "review_reviewers_table_valid: outcomes path required"; return 2; }
-  [ -f "$out" ]  || { review_error "review_reviewers_table_valid: outcomes not found: '$out'"; return 2; }
-
-  # The section is extracted by its COLUMN-0 heading and ends at the next
-  # `##`, so the checks below run against the table itself. A whole-file grep
-  # for `Vendor` would be satisfied by the word appearing anywhere — including
-  # in a sentence explaining that the vendor could not be determined.
-  section="$(awk '
-    /^##[[:space:]]+Reviewers/ { ins = 1; next }
-    ins && /^##[[:space:]]/    { exit }
-    ins                        { print }
-  ' "$cand")"
-  [ -n "$(printf '%s' "$section" | tr -d '[:space:]')" ] || {
-    printf 'reviewers-table-missing\n'
-    return 0
-  }
-
-  # The FIRST table row is the header. An empty section with the heading
-  # present is still a missing table, not a missing column.
-  header="$(printf '%s\n' "$section" | grep -E '^[[:space:]]*\|' | head -1)"
-  [ -n "$header" ] || { printf 'reviewers-table-missing\n'; return 0; }
-  printf '%s\n' "$header" | grep -qE '\|[[:space:]]*Vendor[[:space:]]*\|' || {
-    printf 'reviewers-table-no-vendor-column\n'
-    return 0
-  }
-
-  # Every agent that returned a VERDICT must be named. Non-verdicts are
-  # deliberately not required: a refusal or a timeout is reported in the
-  # round's own output, and demanding a table row for a reviewer that never
-  # answered would make an incomplete round unpublishable for the wrong reason.
-  while IFS=' ' read -r agent outcome rest || [ -n "$agent" ]; do
-    [ -n "$agent" ] || continue
-    kind="$(_review_outcome_kind "$outcome" 2>/dev/null)" || continue
-    [ "$kind" = verdict ] || continue
-    printf '%s\n' "$section" | grep -qE "^[[:space:]]*\\|[[:space:]]*${agent}[[:space:]]*\\|" || {
-      printf 'reviewers-table-missing-agent %s\n' "$agent"
-      return 0
-    }
-  done < "$out"
-
-  printf 'ok\n'
-}
-
-# _review_install_review <dest> <src> — publish a validated candidate.
-#
-# Same-dir temp + rename, so a reader never sees a half-written review.md and
-# the previous one survives a failed copy intact. `mktemp` in the destination
-# directory rather than a pid-named path: same filesystem is what makes the
-# rename atomic, and a pid-derived name is a coupling tests end up depending on.
-_review_install_review() {
-  local dest="${1:-}" src="${2:-}" dir tmp
-  [ -n "$dest" ] && [ -n "$src" ] || return 2
-  dir="$(dirname -- "$dest")"
-  tmp="$(mktemp "$dir/.review.XXXXXX")" || return 1
-  cat -- "$src" > "$tmp" || { rm -f "$tmp"; return 1; }
-  mv -f "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
-}
-
 review_finalize_round() {
   local spec_dir="${1:-}" quorum="${2:-}" file="${3:-}" round_kind="${4:-spec}"
   local toml="${5:-}" authors="${6:-}" staged="${7:-}"
@@ -671,7 +767,7 @@ review_finalize_round() {
         review_error "review_finalize_round: staged synthesis not found: '$staged'; nothing was written"
         return 2
       }
-      token="$(review_reviewers_table_valid "$staged" "$file")" || return 2
+      token="$(review_reviewers_table_valid "$staged" "$file" "$toml")" || return 2
       if [ "$token" != ok ]; then
         # Reported as data on the `synthesis:` line, with the reason the
         # validator named, so the operator learns WHAT is wrong with the
@@ -679,23 +775,43 @@ review_finalize_round() {
         synthesis="refused $token"
         publish_rc=1
         review_error "review_finalize_round: staged synthesis refused ($token); review.md, review-snapshot.md, the fingerprint and the status are all unchanged"
-      elif ! _review_install_review "$spec_dir/review.md" "$staged"; then
-        review_error "review_finalize_round: could not install the validated synthesis at $spec_dir/review.md; nothing else was written"
-        return 1
       fi
     fi
     # Gated on the publish having succeeded, so a refusal reaches NONE of the
     # three durable effects and leaves `state` at its initial value.
     if [ "$publish_rc" -eq 0 ] && [ "$round_kind" = spec ]; then
+      # ORDER: snapshot write, THEN install, THEN review-commit. Review round 2
+      # caught the first version installing review.md before the snapshot
+      # write, which made its own failure message a LIE — it said "review.md
+      # left unchanged" when the new review.md was already live, unpromoted and
+      # unstamped. The snapshot write is the likeliest failure and now happens
+      # while nothing has been touched, so that message is true again. The
+      # remaining two messages state exactly what IS and is not done, because a
+      # partially committed round that reports cleanly is the failure this repo
+      # keeps paying for.
       fp="$(speccraft-state review-snapshot write "$spec_dir")" || {
-        review_error "review_finalize_round: review-snapshot write failed; review.md left unchanged"
+        review_error "review_finalize_round: review-snapshot write failed; review.md left unchanged and no fingerprint stamped"
         return 1
       }
+      if [ -n "$staged" ] && ! _review_install_review "$spec_dir/review.md" "$staged"; then
+        review_error "review_finalize_round: could not install the validated synthesis at $spec_dir/review.md; review-snapshot.md HAS been promoted and no fingerprint is stamped, so re-run the round rather than trusting this spec's review state"
+        return 1
+      fi
       speccraft-state review-commit "$spec_dir/review.md" "$fp" || {
-        review_error "review_finalize_round: review-commit failed; review.md left unchanged"
+        review_error "review_finalize_round: review-commit failed; review.md and review-snapshot.md are both current but NO fingerprint is stamped, so the next --diff round cannot classify against this one"
         return 1
       }
       [ "$quorum_met" = true ] && state=reviewed
+    fi
+    # The non-spec lanes have no snapshot to promote, so a validated candidate
+    # is installed on its own. Kept separate rather than folded in: the spec
+    # lane's ordering constraint above does not exist here, and sharing one
+    # branch is what let the install drift ahead of the snapshot write.
+    if [ "$publish_rc" -eq 0 ] && [ "$round_kind" != spec ] && [ -n "$staged" ]; then
+      _review_install_review "$spec_dir/review.md" "$staged" || {
+        review_error "review_finalize_round: could not install the validated synthesis at $spec_dir/review.md; nothing else was written"
+        return 1
+      }
     fi
   fi
 
