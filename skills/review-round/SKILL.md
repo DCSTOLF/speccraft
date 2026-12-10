@@ -445,7 +445,9 @@ at all. An unrecognised kind is a named error rather than a fall-through to
 Finally, clean up:
 
 ```bash
-if review_round_all_terminal "$ROUND_DIR"; then
+if grep -q 'codex-quarantine-failed' "$OUTCOMES"; then
+  echo "round dir retained: a quarantine write FAILED, so the dir is NOT protected; finish or confirm the named job by hand"
+elif review_round_all_terminal "$ROUND_DIR"; then
   review_round_cleanup "$ROUND_DIR"
 else
   echo "round dir retained: a reviewer is not yet proven terminal"
@@ -456,6 +458,28 @@ Cleanup happens only once **every** reviewer is proven terminal — completed,
 timed out, or *confirmed* stopped — and it refuses a quarantined dir.
 `review_round_cleanup` re-checks both itself, so a durable delete cannot happen
 behind this runbook's back; the gate here is so the round can say which it did.
+
+**`codex-quarantine-failed` comes FIRST, and it is the one gate
+`review_round_cleanup` cannot re-check for itself.** The other two it can: it
+re-validates the path and refuses a quarantined dir. But this token means the
+quarantine write *failed*, so there is no file to refuse on — and
+`review_round_all_terminal` loops exclusively over `review_subagent_active_list`
+(`find … -name '*.subagent'`), which a Codex job never writes to. That list
+comes back empty and the function returns `0` by its own documented "a round
+with no launch records is terminal" rule. Without this branch the round
+`rm -rf`s the dir **in the same session**, under a job that by the token's own
+definition may still be running — so the exposure was never merely "unprotected
+against a later sweep".
+
+This is guaranteeable where promising the dir survives a *later* sweep was not,
+and for a precise reason: it requires **no second write** to the location whose
+write just failed — only that an existing `rm -rf` not be reached. The dir is
+then left to lease reclamation.
+
+Synthesis and the quorum computation still run, with that agent **non-counting**
+as `REVIEW_FAILURE_REASONS` already provides. One reviewer's failed write must
+not turn into a dead round. Note the ordering: this branch sits *after*
+`review_finalize_round`, because the durable writes still need the dir.
 
 **An expired deadline is not proof of termination.** A reviewer whose deadline
 passed may still be running — that is the whole reason TaskStop and

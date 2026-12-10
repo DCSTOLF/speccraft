@@ -153,7 +153,18 @@ rather than re-deriving a per-command variant.
        continue                                # dispatched by this session
      fi
      review_dispatch_agent .speccraft/agents.toml "$agent" "$ART" \
-       > "$ROUND_DIR/$agent.out"
+       > "$ROUND_DIR/$agent.out" || true
+
+     # A codex-plugin dispatch whose cancel could not be confirmed AND whose
+     # quarantine write then failed names itself on stdout as
+     # `failed codex-quarantine-failed <job-id>`. That has to reach $OUTCOMES
+     # HERE, not only `$agent.out`, because the runbook's end-of-round cleanup
+     # gate reads $OUTCOMES — and on this token the round must NOT delete the
+     # round dir. The dir is unprotected (the quarantine write is what failed),
+     # so the one thing still available is to not reach the `rm -rf`.
+     if grep -q 'codex-quarantine-failed' "$ROUND_DIR/$agent.out"; then
+       printf '%s failed codex-quarantine-failed\n' "$agent" >> "$OUTCOMES"
+     fi
    done
    ```
 

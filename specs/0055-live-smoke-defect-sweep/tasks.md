@@ -169,9 +169,13 @@ wrong home.
   - the survival row drives the runbook's **own end-of-round sequence** (`skills/review-round/SKILL.md:448-452`), not the helper alone — the part the helper's exit status cannot establish.
   done: $ grep -qF '@test "on codex-quarantine-failed the runbook skips review_round_cleanup for that round dir"' tests/hooks/spec-review-round-runbook.bats && grep -qF '@test "verdict synthesis and the quorum computation still run, with that agent non-counting"' tests/hooks/spec-review-round-runbook.bats && grep -qF '@test "the payload and the agent out file are still present after the round ENDS"' tests/hooks/spec-review-round-runbook.bats && grep -qF '@test "restoring the unconditional review_round_cleanup deletes the payload"' tests/hooks/spec-review-round-runbook.bats
 
-- [ ] T20 — GREEN: the runbook and the command body, in lockstep (AC3b)
+- [x] T20 — GREEN: the runbook and the command body, in lockstep (AC3b)
   - ⚠ touches **both** `skills/review-round/SKILL.md` (`:445-453`) and `commands/spec/review.md` (dispatch-site outcome handling) — the 0054 drift class. One commit.
-  - a new `$VAR` in a runbook fence must be assigned there or declared in the parameter table, or `spec-review-round-runbook.bats:989`/`:1039` red.
+  - a new `$VAR` in a runbook fence must be assigned there or declared in the parameter table, or `spec-review-round-runbook.bats:989`/`:1039` red. Both `$OUTCOMES` and `$ROUND_DIR` were already declared, so the new branch needed no table change.
+  - green: runbook 65 ok, full suite **1141 ok / 0 not ok / 2 skip**. Drift clean; `claude plugin validate .` still passes with only the five known unquoted-placeholder warnings.
+  - the token branch is **first** in the fence, and the runbook now states why it is the one gate `review_round_cleanup` cannot re-check for itself: the other two it can (it re-validates the path and refuses a quarantined dir), but this token means the quarantine write *failed*, so there is no file to refuse on.
+  - ⚠ `review.md`'s dispatch line gained `|| true`. Without it a non-zero dispatch aborts the loop before the grep that routes the token into `$OUTCOMES` — and the surrounding prose already promises "refusal is **per agent**; one over-budget reviewer must not sink a round the other reviewers can still complete", so the guard makes the fence match the contract the text states two paragraphs later rather than changing it.
+  - the dispatch's own stdout is the carrier: `review.md:155` redirects it into `$agent.out`, and the new grep lifts the token from there into `$OUTCOMES`, which is what the end-of-round gate actually reads.
   done: $ grep -qF 'codex-quarantine-failed' skills/review-round/SKILL.md && grep -qF 'codex-quarantine-failed' commands/spec/review.md && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-round-runbook.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0
 
 > **Push here.** Second CI checkpoint, then `/speccraft:spec:review-code` scoped to the `review-codex.lib.sh` + `review-round.lib.sh` + `SKILL.md` + `review.md` diff (`plan.md` §7).
