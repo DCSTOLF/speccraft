@@ -267,14 +267,25 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
 
 ## AC7 — every hook command is space-safe
 
-- [ ] T26 — RED: new `tests/hooks/hooks-json-quoting.bats` (AC7)
+- [x] T26 — RED: new `tests/hooks/hooks-json-quoting.bats` (AC7)
   - the quoting row asserts it **saw five** command entries, so it cannot pass vacuously; the bite row uses **five mutants, one per entry** — "the file mentions a quote somewhere" is not the check.
   - the spaced-path row is the load-bearing one: a marker stub per hook under `$TEST_DIR/plugin dir with space/hooks/`, each entry's `command` string run through `sh -c` with `CLAUDE_PLUGIN_ROOT` set to that path, every marker required. A quoting grep cannot establish this.
   - the validator row is `claude`-gated and skips with a stated reason; the validator **exits 0 regardless**, so its output is the oracle (`plan.md` §6 ruling 6).
   - red observed: all five entries in `hooks/hooks.json` are bare today; the validator emits exactly five such warnings.
+  - red observed: **4 of 8 red** — the quoting count (0 of 5, each offending command named), the five-mutant row, the spaced-path execution row (all five hooks failed to run) and the validator row. **Three premise rows and the pre-fix control are GREEN**, which is what makes the four reds mean something.
+  - THREE premise rows precede the assertions, each closing a way the file could pass while proving nothing: `hooks.json` is valid JSON with exactly 5 commands (so a structural change cannot silently empty the extractor); every command actually interpolates the placeholder (a hard-coded path would pass the quoting row trivially and be a worse bug); and the marker-stub harness is proven to record by running the stubs DIRECTLY, with no placeholder and no quoting involved — without it the execution row cannot tell a quoting bug from a harness bug, and the safe-looking direction is the wrong one.
+  - the space is in a path COMPONENT (`plugin dir with space`), not only at the end, so a fix that merely trims cannot pass.
+  - mutants are built with `jq`, never `sed`: escaping becomes the serializer's problem and each mutant is valid JSON by construction, checked with `jq -e` plus a command-count check so a malformed mutant cannot red the row for the wrong reason.
+  - the pre-fix control reverts **every** entry and requires that NOT ONE marker appears — once the fix lands the execution row passes, and without this nothing would show it could ever have failed.
+  - ⚠ the validator row keys on **OUTPUT, never `$status`**: `claude plugin validate` exits 0 whether or not it warns, so branching on the status would make the row inert (`plan.md` §6 ruling 6). Confirmed against the real CLI, which emitted exactly five warnings naming the fix — *"Wrap the placeholder in double quotes, or use exec form"*.
   done: $ grep -qF '@test "no hook command field carries a bare unquoted CLAUDE_PLUGIN_ROOT"' tests/hooks/hooks-json-quoting.bats && grep -qF '@test "the quoting row bites on any single re-introduced bare placeholder"' tests/hooks/hooks-json-quoting.bats && grep -qF '@test "all five hooks execute from a plugin root containing a space"' tests/hooks/hooks-json-quoting.bats && grep -qF '@test "the spaced-path row fails on the pre-fix unquoted command"' tests/hooks/hooks-json-quoting.bats
 
-- [ ] T27 — GREEN: quote the placeholder in all five entries (AC7)
+- [x] T27 — GREEN: quote the placeholder in all five entries (AC7)
+  - [x] T27.a — all five `command` strings now read `"${CLAUDE_PLUGIN_ROOT}/hooks/<name>.sh"`. Applied with `jq`, and the result diffed against the original with the command strings deleted: **structure, keys and order are identical** apart from those five values.
+  - [x] T27.b — the shipped validator agrees: `claude plugin validate .` now emits **0** quoting warnings, down from 5.
+  - [x] T27.c — verified against the **REAL scripts**, not only the stubs: each shipped command string run through `sh -c` with a hook-event JSON on stdin resolves and runs, all five rc=0. The signature watched for is **126/127** ("cannot execute"/"not found" — the word-split shape), not merely non-zero, because a hook exiting non-zero can be a legitimate gate.
+  - [x] T27.d — swept for the same class repo-wide: the only other bare `${CLAUDE_PLUGIN_ROOT}` is a **comment** in a closed spec's `verify.sh`, not a shell position.
+  - green: **1172 ok / 0 not ok / 2 skip**; all 8 rows of `tests/hooks/hooks-json-quoting.bats` green.
   done: $ test "$(jq -r '[.hooks[][].hooks[].command] | length' hooks/hooks.json)" -eq 5 && test "$(jq -r '[.hooks[][].hooks[].command] | map(select(test("\"\\$\\{CLAUDE_PLUGIN_ROOT\\}"))) | length' hooks/hooks.json)" -eq 5 && jq -e . hooks/hooks.json >/dev/null && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/hooks-json-quoting.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0
 
 ## AC8 / 8a / 8b — spec id allocation
