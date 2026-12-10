@@ -2937,3 +2937,168 @@ a_job_was_launched() {
     return 1
   }
 }
+
+# ---------------------------------------------------------------------------
+# AC3b — the CONSEQUENCE, end to end.
+#
+# Everything above is about the parts. This is the only thing the operator
+# actually cares about: a job that may still be running does not have its
+# payload deleted out from under it.
+# ---------------------------------------------------------------------------
+
+# unconfirmed_dispatch — run the shipped dispatch with a job that never
+# terminates and a cancel that reports success while the job keeps running.
+# Echoes the dispatch's stdout.
+unconfirmed_dispatch() {
+  STUB_CODEX_STATUS_SEQUENCE='running' \
+    STUB_CODEX_CANCEL_CONFIRMS=0 \
+    review_dispatch_agent "$TEST_DIR/agents.toml" codex "$CODEX_ART" \
+      "$TEST_DIR/job-store" 2 2>/dev/null || true
+}
+
+# expire_lease <dir> — put the lease in the past so the next sweep considers it.
+expire_lease() {
+  review_round_lease_write "$1" "$(( $(date +%s) - 60 ))"
+}
+
+@test "a dispatch whose job outlives its budget and whose cancel cannot be confirmed leaves the round dir quarantined" {
+  source "$LIB"
+  codex_env
+  round_dispatch_env
+  local d out
+  d="$CODEX_ROUND_DIR"
+  # The round's own output path, which review.md:155 redirects dispatch stdout
+  # into. It is half of what the operator needs, so it must survive too.
+  printf 'partial reviewer output\n' > "$d/codex.out"
+
+  out="$(unconfirmed_dispatch)"
+  printf '%s\n' "$out" | grep -qF 'failed codex-cancel-unconfirmed' || {
+    echo "the scenario did not produce an unconfirmed cancel; got: $out" >&2
+    return 1
+  }
+  [ -f "$d/quarantine" ] || {
+    echo "the round dir was not quarantined by the shipped dispatch path" >&2
+    return 1
+  }
+
+  # Now let the lease expire and run the sweep the operator's next round runs.
+  #
+  # The job must still report NON-TERMINAL during the sweep, and that is the
+  # premise rather than a fixture detail: AC3a's resolver probes the recorded
+  # root and cwd, and a block whose job has finished is CORRECTLY released. The
+  # first draft of this row let the stub default to `completed`, so the sweep
+  # resolved the block and reclaimed the dir — the right behaviour for the
+  # wrong scenario. Retention is conditional on the reviewer possibly still
+  # running, which is the only thing that makes keeping the paths worth doing.
+  expire_lease "$d"
+  local swept
+  swept="$(STUB_CODEX_STATUS_SEQUENCE='running' review_round_sweep)"
+
+  [ -d "$d" ] || {
+    echo "the sweep RECLAIMED a quarantined round dir" >&2
+    printf '%s\n' "$swept" >&2
+    return 1
+  }
+  [ -f "$CODEX_ART" ] || {
+    echo "the payload was deleted; there is nothing left to finish the turn with" >&2
+    return 1
+  }
+  [ -f "$d/codex.out" ] || {
+    echo "the agent output path was deleted" >&2
+    return 1
+  }
+  # ...and it REPORTS, so the retention is visible rather than silent.
+  printf '%s\n' "$swept" | grep -qF "$d: quarantined codex-cancel-unconfirmed" || {
+    echo "the sweep did not report the retained dir; got:" >&2
+    printf '%s\n' "$swept" >&2
+    return 1
+  }
+}
+
+@test "exactly one outcome line is recorded for that agent" {
+  source "$LIB"
+  codex_env
+  round_dispatch_env
+  local out n
+  out="$(unconfirmed_dispatch)"
+
+  # This is what actually covers the emitter count's variable-built hole: a
+  # second emitter spelled any way at all shows up here as a second line,
+  # and the retention assertions above would pass with one present.
+  n="$(printf '%s\n' "$out" | grep -cE '^(failed|timeout|verdict:)' || true)"
+  [ "$n" -eq 1 ] || {
+    echo "expected exactly 1 outcome line, got $n:" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  }
+  printf '%s\n' "$out" | grep -qE '^failed codex-cancel-unconfirmed ' || {
+    echo "the single line is not the cancel-unconfirmed outcome; got: $out" >&2
+    return 1
+  }
+}
+
+@test "reverting the helper to a bare printf lets the same sweep reclaim the dir and delete the payload" {
+  source "$LIB"
+  codex_env
+  round_dispatch_env
+  local d
+  d="$CODEX_ROUND_DIR"
+
+  # POSITIVE CONTROL first, in this very row: the real lib must retain the dir
+  # under this exact scenario, or "the mutant lost it" proves nothing about the
+  # quarantine and everything about a broken fixture.
+  unconfirmed_dispatch >/dev/null
+  expire_lease "$d"
+  # Still running, so the block cannot be resolved — see the note on the row
+  # above for why that is the premise and not a fixture convenience.
+  STUB_CODEX_STATUS_SEQUENCE='running' review_round_sweep >/dev/null
+  [ -d "$d" ] && [ -f "$CODEX_ART" ] || {
+    echo "the unmutated lib did not retain the dir, so this row cannot bite" >&2
+    return 1
+  }
+
+  # Now the pre-AC3b behaviour: the outcome line with no quarantine behind it.
+  # Neutering the condition leaves the helper printing exactly what it printed
+  # before this spec, which is the state defect 10 describes.
+  local mdir
+  mdir="$(mutant_lib_dir 's/if ! review_round_quarantine .*/if ! true; then/')" || {
+    echo "the mutation changed nothing — there is no quarantine call to neuter" >&2
+    return 1
+  }
+
+  # A second round dir, so the first one's surviving quarantine cannot make the
+  # mutant look protected.
+  local d2 art2
+  d2="$(review_round_dir_create spec 0055 600)"
+  art2="$d2/codex.payload"
+  printf 'Reply with a verdict.\n' > "$art2"
+
+  local mout
+  mout="$(STUB_CODEX_STATUS_SEQUENCE='running' STUB_CODEX_CANCEL_CONFIRMS=0 \
+    bash -c '
+      . "$1/review.lib.sh"
+      REVIEW_CODEX_POLL_INTERVAL_S=1
+      _review_codex_dispatch "$2" codex "$3" "$4" 2
+    ' _ "$mdir" "$TEST_DIR/agents.toml" "$art2" "$TEST_DIR/job-store" 2>/dev/null || true)"
+
+  printf '%s\n' "$mout" | grep -qF 'failed codex-cancel-unconfirmed' || {
+    echo "the mutant did not reach the cancel path; got: $mout" >&2
+    return 1
+  }
+  [ ! -f "$d2/quarantine" ] || {
+    echo "the mutant still quarantined; the mutation did not take effect" >&2
+    return 1
+  }
+
+  expire_lease "$d2"
+  review_round_sweep >/dev/null
+  if [ -d "$d2" ]; then
+    echo "the mutant's dir survived, so the sweep is not the mechanism and" >&2
+    echo "this row does not demonstrate what the quarantine buys" >&2
+    return 1
+  fi
+  [ ! -f "$art2" ] || {
+    echo "the payload survived a reclaimed dir, which should be impossible" >&2
+    return 1
+  }
+}
