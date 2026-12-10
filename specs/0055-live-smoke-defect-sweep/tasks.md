@@ -222,14 +222,30 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
 
 ## AC6 — the false reproducibility claim
 
-- [ ] T24 — RED: scoped to `specs/domains/spec-lifecycle.md` by path (AC6)
+- [x] T24 — RED: scoped to `specs/domains/spec-lifecycle.md` by path (AC6)
   - ⚠ **do NOT write a repo-wide absence grep.** The phrase lives in 7 files, including `specs/.archive/0054-review-dispatch-modes/spec.md` and its `review-snapshot.md` — a **closed** spec whose edit the immutability guardrail forbids — and `.speccraft/history.md`, where it is quoted *as the defect*. A repo-wide grep would require a guardrail violation to go green.
   - red observed: `specs/domains/spec-lifecycle.md:24` carries the claim verbatim and no bats row reads that file today.
+  - red observed: **4 of 6 red** — the false claim is still at `:24`, and none of the three replacement clauses exists. The guard row (the domain file is present and non-empty) and the mutation control are GREEN, which is what makes the four reds mean something.
+  - the guard row comes first on purpose: a renamed or moved domain file would make every absence assertion below pass on a haystack that is not there.
+  - ⚠ the correction is pinned as **three** positive clauses, not as one absence. Deleting a false claim without replacing it leaves the reader with no answer at all, and the replacement can be wrong in two further directions — over-claiming for the ref form (`<ref>...HEAD` is reproducible only with **both endpoints pinned to commits**; a branch name moves) and over-claiming the artifact's durability (`review_round_cleanup` deletes it, so it is the reproducible record **for the lifetime of the round** and is not an archive).
+  - this is the **first bats row in the repo that reads a `specs/domains/` file at all**, which is why the drift could accumulate unnoticed — and is also why T44 below could be found.
   done: $ grep -qF '@test "spec-lifecycle.md no longer claims git diff HEAD is reproducible from HEAD"' tests/hooks/spec-review-code.bats && grep -qF '@test "the reproducibility-claim row bites when the old phrasing is restored"' tests/hooks/spec-review-code.bats && grep -qF 'specs/domains/spec-lifecycle.md' tests/hooks/spec-review-code.bats
 
 - [ ] T25 — GREEN: the corrected bullet names three things (AC6)
   - the **frozen artifact** is the reproducible record; a ref-based claim holds only for `<ref>...HEAD` with **both endpoints pinned to commits**; the artifact's **lifetime is the round**, because cleanup removes it.
   done: $ test "$(grep -c 'exactly reproducible from the recorded' specs/domains/spec-lifecycle.md)" -eq 0 && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-code.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0
+
+- [x] T44 — RED: drift THIS SPEC introduced into the same domain file
+  - AC3b registered a **thirteenth** failure reason, `codex-quarantine-failed`. `specs/domains/spec-lifecycle.md:28` still says "twelve" and its parenthesised list still holds the twelve. The same paragraph also omits the `cwd` field that **AC3a made required** for a `codex-plugin` quarantine — and a block naming root but not cwd is **permanently unresolvable**, because the companion keys its job store by git workspace root.
+  - red observed: **3 of 4 red** — `:28` says "twelve" where the registry holds 13; `codex-quarantine-failed` is the one unlisted reason (named by the diagnostic); no mention of the job-store `cwd`. The premise row is green.
+  - ⚠ the count is **DERIVED FROM THE LIB, never hard-coded.** `reason_count` reads `REVIEW_FAILURE_REASONS` and `spelled_number` maps it to the numeral the prose uses, so registering a fourteenth reason **reds the domain file** instead of silently making it stale again. A hand-maintained count in prose cannot be maintained by hand — that is the entire lesson of this defect, found three weeks after the registry that was supposed to prevent exactly this class.
+  - the list is checked **per reason**, not by length: a list can have the right count and the wrong members, which is precisely the state a hand-edited count leaves behind.
+  - the premise row cross-checks the count a second way (`sort -u`) so a word-splitting bug in the helper cannot agree with itself, and refuses an unmapped numeral rather than passing on an empty `$want`.
+  done: $ grep -qF '@test "spec-lifecycle.md states the CURRENT number of failure reasons"' tests/hooks/spec-review-code.bats && grep -qF '@test "spec-lifecycle.md lists every registered failure reason"' tests/hooks/spec-review-code.bats && grep -qF '@test "spec-lifecycle.md names cwd as a required field of a codex-plugin quarantine"' tests/hooks/spec-review-code.bats && grep -qF '@test "the registry-count helper agrees with the lib and is not hard-coded"' tests/hooks/spec-review-code.bats && test "$(grep -c 'REVIEW_FAILURE_REASONS' tests/hooks/spec-review-code.bats)" -ge 3
+
+- [ ] T45 — GREEN: the domain paragraph agrees with the registry again
+  - say "thirteen", add `codex-quarantine-failed` to the list in alphabetical position, and name the job-store `cwd` beside the root as a required field of a `codex-plugin` block.
+  done: $ o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-code.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && grep -qF 'thirteen `failed <reason>` tokens' specs/domains/spec-lifecycle.md && grep -qF 'codex-quarantine-failed' specs/domains/spec-lifecycle.md && grep -qF 'job-store `cwd`' specs/domains/spec-lifecycle.md
 
 ## AC7 — every hook command is space-safe
 

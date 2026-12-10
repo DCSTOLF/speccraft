@@ -385,3 +385,209 @@ round_dir() {
   run review_freeze_diff "$d" --include-untracked
   assert_named_failure 'include-untracked'
 }
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC6 — the domain file's reproducibility claim is false.
+#
+# `specs/domains/spec-lifecycle.md` says one frozen hashable diff is what makes
+# attestation meaningful "and `git diff HEAD` is exactly reproducible from the
+# recorded `HEAD`". The second clause is wrong, and wrong in the direction that
+# matters: `git diff HEAD` reads the WORKING TREE, so two checkouts at the same
+# HEAD with different unstaged edits produce different diffs. Nothing about the
+# recorded HEAD recovers the reviewed bytes. Only the frozen artifact does.
+#
+# The claim holds for the `--base` form alone, and only with BOTH endpoints
+# pinned to commits — `<ref>...HEAD` where `<ref>` is a branch name moves too.
+#
+# ⚠ SCOPED TO ONE FILE BY PATH, deliberately, and a repo-wide absence grep is
+# forbidden here. The phrase lives in seven files, among them
+# `specs/.archive/0054-review-dispatch-modes/spec.md` and its
+# `review-snapshot.md` — a CLOSED spec the immutability guardrail forbids
+# editing — and `.speccraft/history.md`, which quotes it AS the defect. A
+# repo-wide grep could only go green by violating a guardrail, so the only
+# correct check is one addressed at the live domain file.
+#
+# This is also the first bats row that reads a `specs/domains/` file at all,
+# which is why the drift could accumulate unnoticed.
+# ---------------------------------------------------------------------------
+
+DOMAIN_REL="specs/domains/spec-lifecycle.md"
+
+domain_file() {
+  printf '%s\n' "$PLUGIN_DIR/$DOMAIN_REL"
+}
+
+@test "the spec-lifecycle domain file exists and is read by name" {
+  # Guards every row below: a renamed or moved domain file would otherwise make
+  # the absence assertions pass on a haystack that is not there.
+  local f; f="$(domain_file)"
+  [ -f "$f" ] || {
+    echo "$DOMAIN_REL is absent; every AC6 row below would pass vacuously" >&2
+    return 1
+  }
+  [ -s "$f" ]
+}
+
+@test "spec-lifecycle.md no longer claims git diff HEAD is reproducible from HEAD" {
+  local f; f="$(domain_file)"
+  # Bracket-escaped so this row does not match its own source, and short enough
+  # to sit on ONE logical line of the domain file — a multi-word phrase that
+  # spans a wrap is invisible to a line-based grep, which is how an absence
+  # assertion passes while the sentence is still there.
+  grep -q 'exactly reproducible from the recorde[d]' "$f" && {
+    echo "the false claim is still in $DOMAIN_REL:" >&2
+    grep -n 'exactly reproducible from the recorde[d]' "$f" >&2
+    echo "git diff HEAD reads the WORKING TREE: two checkouts at one HEAD with" >&2
+    echo "different unstaged edits yield different diffs." >&2
+    return 1
+  }
+  return 0
+}
+
+@test "the reproducibility-claim row bites when the old phrasing is restored" {
+  local f copy; f="$(domain_file)"
+  copy="$TEST_DIR/domain.md"
+  cp "$f" "$copy"
+  # Restored INSIDE the file the row actually reads, then the SAME predicate is
+  # run against the copy. Appending is sound here only because the predicate is
+  # a whole-file grep rather than a block extraction — stated, because the two
+  # sibling controls in spec-review-payload-floor.bats were inert for exactly
+  # the opposite reason.
+  printf '%s\n' '- and `git diff HEAD` is exactly reproducible from the recorded `HEAD`' >> "$copy"
+  grep -q 'exactly reproducible from the recorde[d]' "$copy" || {
+    echo "the restored phrasing was not detected, so the AC6 row is inert" >&2
+    return 1
+  }
+}
+
+@test "spec-lifecycle.md names the frozen artifact as the reproducible record" {
+  local f; f="$(domain_file)"
+  grep -qF 'the frozen artifact is the reproducible record' "$f" || {
+    echo "$DOMAIN_REL does not say WHICH thing is reproducible; deleting a false" >&2
+    echo "claim without replacing it leaves the reader with no answer." >&2
+    return 1
+  }
+}
+
+@test "spec-lifecycle.md pins the ref-based claim to two commit endpoints" {
+  local f; f="$(domain_file)"
+  # The correction has to be specific: `<ref>...HEAD` is reproducible only when
+  # `<ref>` is a commit. A branch name moves, and then the recorded form no
+  # longer identifies the bytes either.
+  grep -qF 'both endpoints pinned to commits' "$f" || {
+    echo "$DOMAIN_REL does not state the condition under which the ref form IS" >&2
+    echo "reproducible, which is the only part of the old claim worth keeping." >&2
+    return 1
+  }
+}
+
+@test "spec-lifecycle.md states the frozen artifact's lifetime is the round" {
+  local f; f="$(domain_file)"
+  # Without this the correction over-promises in the other direction: the
+  # artifact is the reproducible record, but `review_round_cleanup` removes it,
+  # so it is NOT an archive and nobody should plan to re-read it later.
+  grep -qF 'for the lifetime of the round' "$f" || {
+    echo "$DOMAIN_REL does not bound the frozen artifact's lifetime; cleanup" >&2
+    echo "deletes it, so calling it the reproducible record without saying for" >&2
+    echo "how long replaces one false impression with another." >&2
+    return 1
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Spec 0055 T44 — drift THIS SPEC introduced into the same domain file.
+#
+# AC3b registered a thirteenth failure reason, `codex-quarantine-failed`. The
+# domain file still says "twelve", and its parenthesised list still holds the
+# twelve. A count and a list that disagree with `REVIEW_FAILURE_REASONS` are
+# worse than no list: the registry exists precisely so a reader can tell a new
+# reason from a typo of an existing one, and the domain file is where a reader
+# looks first.
+#
+# The same paragraph also omits the `cwd` field from the quarantine record,
+# which AC3a made REQUIRED for `codex-plugin` — a record naming root but not
+# cwd is permanently unresolvable, because the companion keys its job store by
+# git workspace root.
+#
+# These rows read the registry from the LIB rather than hard-coding a number,
+# so registering a fourteenth reason reds the domain file instead of silently
+# making it stale again. That is the whole point: the count in prose cannot be
+# maintained by hand, so it is maintained by a test that derives it.
+# ---------------------------------------------------------------------------
+
+reason_count() {
+  source "$LIB"
+  printf '%s\n' $REVIEW_FAILURE_REASONS | grep -c .
+}
+
+# spelled_number <n> — the English numeral the domain file would use. Bounded
+# on purpose: past twenty the prose should be rewritten, not pluralised.
+spelled_number() {
+  case "$1" in
+    12) printf 'twelve\n' ;; 13) printf 'thirteen\n' ;; 14) printf 'fourteen\n' ;;
+    15) printf 'fifteen\n' ;; 16) printf 'sixteen\n' ;; 17) printf 'seventeen\n' ;;
+    18) printf 'eighteen\n' ;; 19) printf 'nineteen\n' ;; 20) printf 'twenty\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+@test "the registry-count helper agrees with the lib and is not hard-coded" {
+  # Premise row. Without it the two rows below could pass against a miscount,
+  # and a derived assertion is only as good as its derivation.
+  local n; n="$(reason_count)"
+  [ "$n" -ge 12 ] || {
+    echo "the registry reports only $n reasons, which cannot be right" >&2
+    return 1
+  }
+  source "$LIB"
+  # Cross-checked a second way, so a word-splitting bug in the helper cannot
+  # agree with itself.
+  local via_grep
+  via_grep="$(printf '%s\n' $REVIEW_FAILURE_REASONS | sort -u | grep -c .)"
+  [ "$via_grep" -eq "$n" ] || {
+    echo "the registry holds a duplicate: $n entries, $via_grep distinct" >&2
+    return 1
+  }
+  spelled_number "$n" >/dev/null || {
+    echo "no English numeral is mapped for $n reasons; extend spelled_number" >&2
+    return 1
+  }
+}
+
+@test "spec-lifecycle.md states the CURRENT number of failure reasons" {
+  local f n want; f="$(domain_file)"
+  n="$(reason_count)"
+  want="$(spelled_number "$n")"
+  grep -qF "$want \`failed <reason>\` tokens" "$f" || {
+    echo "$DOMAIN_REL does not say \"$want\" failure-reason tokens, but" >&2
+    echo "REVIEW_FAILURE_REASONS now holds $n. What it says instead:" >&2
+    grep -nE '[a-z]+ `failed <reason>` tokens' "$f" >&2
+    return 1
+  }
+}
+
+@test "spec-lifecycle.md lists every registered failure reason" {
+  local f r missing=0; f="$(domain_file)"
+  source "$LIB"
+  # Per reason, not a count — a list can have the right length and the wrong
+  # members, which is exactly the state a hand-edited count leaves behind.
+  for r in $REVIEW_FAILURE_REASONS; do
+    grep -qF "\`$r\`" "$f" || { echo "unlisted in $DOMAIN_REL: $r" >&2; missing=1; }
+  done
+  [ "$missing" -eq 0 ] || {
+    echo "the domain file's reason list is not the registry's" >&2
+    return 1
+  }
+}
+
+@test "spec-lifecycle.md names cwd as a required field of a codex-plugin quarantine" {
+  local f; f="$(domain_file)"
+  # AC3a made it required, and omitting it from the record makes the block
+  # permanently unresolvable: the companion keys its job store by git workspace
+  # root, so the probe cannot find the job without it.
+  grep -qF 'job-store `cwd`' "$f" || {
+    echo "$DOMAIN_REL describes the quarantine record without its cwd field;" >&2
+    echo "a codex-plugin block naming root but not cwd can never be resolved." >&2
+    return 1
+  }
+}
