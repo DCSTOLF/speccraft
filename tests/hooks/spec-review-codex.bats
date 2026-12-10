@@ -2480,6 +2480,51 @@ cancel_unconfirmed_fixture() {
   review_round_dir_create spec 0055 600
 }
 
+# block_quarantine_write <round-dir> — make the quarantine write fail, as any
+# uid, on any userland. Echoes nothing; the caller releases it with
+# `unblock_quarantine_write`.
+#
+# `conventions.md:163-185` forbids injecting with permission bits (a no-op
+# under root) and names this technique instead: pre-create the writer's target
+# as a DIRECTORY, so `>>` fails `EISDIR` whoever runs it. The target name
+# `.quarantine.tmp.$$` is an implementation dependency on
+# `review_round_quarantine` (review-round.lib.sh:610), declared here rather
+# than left implicit. `$$` is the original shell's pid and bash preserves it
+# through `run`'s fork, so the test and the function agree on the path.
+#
+# ⚠ THE DIRECTORY MUST BE NON-EMPTY, and that is the whole reason this is a
+# helper. The writer opens with an UNGUARDED `rm -f "$tmp"` to clear a stale
+# temp (review-round.lib.sh:611). GNU `rm -f` refuses a directory, so an empty
+# one survived and the injection bit — but on the macOS runner it did not:
+# CI run 48601870091 failed these two rows at their `rmdir` CLEANUP line with
+# ENOENT, i.e. the injected path was already gone, and by elimination `rm -f`
+# is the only statement in the chain that can remove it. BSD `rm -f` rmdir's an
+# empty directory where GNU declines.
+#
+# A non-empty directory closes that difference without depending on which
+# userland does what: NO `rm -f` can remove one (ENOTEMPTY), and `>>` still
+# fails EISDIR on it. Verified both ways before being relied on here.
+block_quarantine_write() {
+  mkdir -p "$1/.quarantine.tmp.$$/occupant"
+}
+
+# unblock_quarantine_write <round-dir> — release the block and PROVE it was
+# still in force. A row whose injection has been silently removed would
+# otherwise see the write succeed and fail on its outcome-token assertion with
+# a mystifying diagnostic; this names the real cause. `rm -rf`, not `rmdir`:
+# the cleanup must not itself fail on a platform difference.
+unblock_quarantine_write() {
+  local held=1
+  [ -d "$1/.quarantine.tmp.$$" ] || held=0
+  rm -rf "$1/.quarantine.tmp.$$"
+  [ "$held" -eq 1 ] || {
+    echo "the EISDIR injection at $1/.quarantine.tmp.$$ was removed during the" >&2
+    echo "call, so the quarantine write was never actually blocked and this row" >&2
+    echo "proved nothing. See block_quarantine_write's note on BSD rm -f." >&2
+    return 1
+  }
+}
+
 @test "review_codex_cancel_unconfirmed exists and takes four positionals" {
   source "$LIB"
   codex_env
@@ -2549,21 +2594,11 @@ cancel_unconfirmed_fixture() {
   codex_env
   local d
   d="$(cancel_unconfirmed_fixture)"
-  # The quarantine write cannot succeed, injected UID-INDEPENDENTLY.
-  #
-  # NOT `chmod 0500`: `conventions.md:163-185` forbids injecting with
-  # permission bits precisely because they are a no-op under root, and the
-  # scoped review round flagged the earlier draft for exactly that. The
-  # convention also names the technique — pre-create the target as a
-  # DIRECTORY, so the write fails `EISDIR` as any uid, root included.
-  #
-  # The `.quarantine.tmp.$$` name is an implementation dependency on the
-  # writer, declared here rather than left implicit. `$$` is the original
-  # shell's pid and bash preserves it through `run`'s fork, so the test and
-  # the function agree on the path.
-  mkdir -p "$d/.quarantine.tmp.$$"
+  # The quarantine write cannot succeed, injected UID-INDEPENDENTLY — see
+  # block_quarantine_write for the technique and why it is not `chmod 0500`.
+  block_quarantine_write "$d"
   run review_codex_cancel_unconfirmed "$d" job-fail "$TEST_DIR/root" "$FAKE_REPO"
-  rmdir "$d/.quarantine.tmp.$$"
+  unblock_quarantine_write "$d"
 
   [ "$status" -ne 0 ]
   printf '%s\n' "$output" | grep -qF 'failed codex-quarantine-failed job-fail' || {
@@ -2586,9 +2621,9 @@ cancel_unconfirmed_fixture() {
   d="$(cancel_unconfirmed_fixture)"
   err="$TEST_DIR/cu.err"
   # Same uid-independent injection as the row above — see its note.
-  mkdir -p "$d/.quarantine.tmp.$$"
+  block_quarantine_write "$d"
   review_codex_cancel_unconfirmed "$d" job-diag "$TEST_DIR/root" "$FAKE_REPO" >/dev/null 2>"$err" || true
-  rmdir "$d/.quarantine.tmp.$$"
+  unblock_quarantine_write "$d"
 
   # Captured SEPARATELY, not via $output: bats merges stderr into $output, so
   # an $output assertion cannot tell which stream carried it — and the outcome
