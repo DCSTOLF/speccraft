@@ -30,6 +30,25 @@ speccraft is not a service; it is a Claude Code plugin. Its "layers" are executi
 - **State file boundary:** `.speccraft/state.json` is the single source of truth for active-spec and TDD session state, written only by `speccraft-state` (including the new `speccraft-state init` creation path). The single-writer rule is enforced at two layers since spec 0012: a source-level grep test (`tools/internal/speccraft/state_single_writer_test.go`) and a runtime PreToolUse hook check (`hooks/pre-tool-use.sh`) that rejects `Edit`/`Write`/`MultiEdit`/`NotebookEdit` calls targeting that path. Gitignored.
 - **Plugin install path:** Claude Code resolves this plugin via `.claude-plugin/plugin.json`; do not introduce another entrypoint.
 - **Plugin-root resolution (spec 0030):** `speccraft-state plugin-root` is the single source of truth for a slash command's own install directory, resolving `SPECCRAFT_PLUGIN_ROOT` → validated `CLAUDE_PLUGIN_ROOT` → self-derivation (`os.Executable()` → `EvalSymlinks` → ascend to the manifest-identity-valid ancestor) in `tools/internal/speccraft/pluginroot.go`. Command `.md` bodies call it (bare, via `bin/`-on-`PATH`) instead of dereferencing `$CLAUDE_PLUGIN_ROOT`, which is only reliably exported to hooks — see conventions.md §"Command docs resolve the plugin root".
+- **Spec-id allocation boundary (spec 0055):** `spec_new_next_id <repo-root>`
+  in `commands/spec/new.lib.sh` is the single sanctioned allocator for a new
+  spec id, with `spec_ids_for` and `spec_reserved_ids` as its two readers. It
+  scans `specs/` **and** `specs/.archive/` **and** every spec's
+  `reserves-specs:` frontmatter, returning the lowest four-digit id above the
+  highest existing id and not reserved. Before 0055 the "allocator" was an
+  instruction in `commands/spec/new.md` telling a model to run `ls specs/` —
+  which cannot be regression-tested and, since consolidation began moving closed
+  specs to `specs/.archive/` (spec 0025), was **archive-blind**: it saw a maximum
+  of `0046` while `0047`–`0054` sat archived, so the next `/speccraft:spec:new`
+  would have allocated a colliding id. The lib `source` runs **before**
+  allocation in the command body, and the pin extracts the shipped step-4
+  invocation and RUNS it rather than greping for the helper's name. A standing
+  row keeps id uniqueness true across both trees. Concurrency control is
+  deliberately absent: `/speccraft:spec:new` is an interactive slash command
+  driven by one session and nothing invokes it concurrently, so the uniqueness
+  row is the backstop — which also covers the realistic version of the risk, a
+  manually created or merge-introduced duplicate. Four-digit overflow at `9999`
+  is undefined on purpose (a format decision about spec ids, not a defect).
 - **Stack-detection / authoring-surface boundary (spec 0034):** `DetectStack(root,
   cfg)` (`tools/internal/speccraft/detect.go`) is the single source of truth for
   the host repo's primary language, effective SUITE test command, and test-file
@@ -50,7 +69,7 @@ speccraft is not a service; it is a Claude Code plugin. Its "layers" are executi
   reporting.
 - **Release / distribution pipeline (spec 0021):** helper binaries ship only as GitHub Release assets, fetched on first use by `scripts/install-binaries.sh` (which writes a gitignored `.binary-provenance` = `download`|`source` that `scripts/doctor.sh` surfaces). The pipeline is closed-loop and deadlock-free: a `main` version bump → `auto-tag` job (`ci.yml`) pushes `vX.Y.Z` via `RELEASE_TAG_PAT` (never `GITHUB_TOKEN`) → `release.yml` builds + publishes the four platform tarballs + `checksums.txt` → its final step runs `scripts/verify-release.sh` (strong-form SHA-256 oracle) keyed to the pushed tag. The completeness guard keys off the **tag**, never the bare `plugin.json` value, so it can never fail on the legitimate transient "bumped but not yet released" state. `scripts/verify-release.sh` and `scripts/auto-tag.sh` are pure/hermetic via `SPECCRAFT_RELEASE_BASE` (`file://`) and `SPECCRAFT_PLUGIN_JSON`/`SPECCRAFT_TAGS` injection, pinned by sibling shell tests in `tests/e2e/`. Note: `speccraft-guard` does NOT gate `.sh` files (only the four source languages), so this whole surface is shell + workflow, outside the TDD-gate boundary.
 - **Dispatch-by-language pattern in `speccraft-guard`:** `tools/cmd/speccraft-guard/main.go` routes tool-use events through `dispatchByLanguage`, which delegates to per-language handlers. Currently supported: Go, Python, Rust, JavaScript, and TypeScript. Adding a new language is a localized change: implement `<lang>Dispatch` (reusing the shared `prodGuardPrologue` tri-state helper for the red-phase preamble), add a case to `dispatchByLanguage`, and extend `IsTestFile` in `tools/internal/speccraft/files.go`. The prologue helper was extracted in spec 0010 alongside the JS/TS dispatcher to keep gate semantics symmetric across languages. The open-coded language switch present before spec 0005 is gone. Since spec 0031, `applyEdit` models a write-tool call's post-edit content by the ORIGINATING TOOL NAME (`ToolInput.ToolName`, injected once at dispatch), not by payload shape (`old_string == ""`). Spec 0032 modeled the two remaining write-tools, so the switch now covers FOUR tools plus a fallback: `Write` → `content`; `Edit` → in-place first-occurrence replace (even when `old_string` is empty); `MultiEdit` → `applyMultiEdit`, folding a NEW named `MultiEditEntry{OldString,NewString}` slice as first-occurrence replacements over the RUNNING content (later entry sees earlier output; empty `OldString` skipped; absent target no-op — `.ipynb` JSON not parsed); `NotebookEdit` → `new_source` as the whole post-edit content (empty string included); any OTHER tool → `default:` returns pre-edit content unchanged (the generic unmodeled-tool fallback, re-established for the next new write-tool). A recurrence grep (`reserved_slot_test.go`) forbids "reserved"/"unmodeled" language from re-accreting on the default branch.
-- **Task-completion boundary (spec 0047):** `tasks.md` is read by **two deliberately separate parsers**. `speccraft.TasksDonePct` (`tools/internal/speccraft/state.go`) counts only column-0 `- [` lines and therefore reports **parent-level** progress, ignoring sub-checkboxes — pinned by `Test_StateCmd_TasksDonePct_IgnoresSubCheckboxes` so it stays correct by intent rather than by accident. `parseTasksFile` (`tools/cmd/speccraft-state/tasks_verify.go`, cmd package, unexported) implements the full done-means grammar. The duplication is intentional: unifying them would require an exported `internal/` symbol and a fresh override, and the two answer different questions. `speccraft-state tasks-verify` is the **close-time completion gate** — `/speccraft:spec:close` step 2 runs it with `--run` before the diff and before `memory-keeper`, so a doomed close does no downstream work. Its structural checks are read-only, but a `done: $` predicate is arbitrary POSIX shell run at the developer's own trust level from the repo root with the full ambient environment (the same trust already extended to the detected test command), bounded by `SPECCRAFT_TASKS_VERIFY_TIMEOUT` (default 30s) with a whole-**process-group** kill so a forked grandchild cannot hold the captured pipe open. Predicate execution is unix-only (`tasks_predicate.go` / `tasks_predicate_other.go` build-tag pair; the non-unix half reports `predicate-unsupported` rather than silently reporting clean).
+- **Task-completion boundary (spec 0047):** `tasks.md` is read by **two deliberately separate parsers**. `speccraft.TasksDonePct` (`tools/internal/speccraft/state.go`) counts only column-0 `- [` lines and therefore reports **parent-level** progress, ignoring sub-checkboxes — pinned by `Test_StateCmd_TasksDonePct_IgnoresSubCheckboxes` so it stays correct by intent rather than by accident. `parseTasksFile` (`tools/cmd/speccraft-state/tasks_verify.go`, cmd package, unexported) implements the full done-means grammar. The duplication is intentional: unifying them would require an exported `internal/` symbol and a fresh override, and the two answer different questions. `speccraft-state tasks-verify` is the **close-time completion gate** — `/speccraft:spec:close` step 2 runs it with `--run` before the diff and before `memory-keeper`, so a doomed close does no downstream work. Its structural checks are read-only, but a `done: $` predicate is arbitrary POSIX shell run at the developer's own trust level from the repo root with the full ambient environment (the same trust already extended to the detected test command), bounded by `SPECCRAFT_TASKS_VERIFY_TIMEOUT` (a **Go duration**, default `30s` — a bare `300` is silently unusable and falls back to the default; spell it `300s`) with a whole-**process-group** kill so a forked grandchild cannot hold the captured pipe open. Predicate execution is unix-only (`tasks_predicate.go` / `tasks_predicate_other.go` build-tag pair; the non-unix half reports `predicate-unsupported` rather than silently reporting clean).
 - **Runner-invocation primitive boundary:** `tools/internal/speccraft/runner/` is the source of truth for "did a real test fail?" — the static file-classification step answers "did this edit add a test?" only. No language-specific code lives in `tools/cmd/speccraft-guard`; all runner detail (argv shape, output parsing, outcome classification) is owned by the per-language adapter in the runner package. The interface accepts a `Request{WorkDir, FullyQualifiedTestName}` and returns a normalized `Result{Outcome, Records, Stderr}`.
 
 ## Key decisions
@@ -201,6 +220,45 @@ See `history.md` for full ADR-style entries. Headlines:
   explicitly, because `enabled` is opt-out and an enabled reviewer whose binary
   is absent makes the entire round inert (no `review.md` at all, even if another
   reviewer approved). Existing repos own their copy and are **not** migrated.
+  **Hardened by spec 0055 (rides the unreleased 1.19.0):** the quarantine arm
+  now has a **production producer**. `review_codex_cancel_unconfirmed`
+  (`review-codex.lib.sh`) is the symmetric counterpart of
+  `review_subagent_stop_failed` — it cannot record the outcome without
+  quarantining, and it is the SOLE emitter of the cancel-unconfirmed line
+  (`review_codex_job_cancel` is now a pure predicate). Before 0055 the writer
+  had 22 test call sites and **zero** production ones, so the suite exercised a
+  state nothing could produce, and `review_round_cleanup`'s liveness gate —
+  which loops only over `review_subagent_active_list` (`*.subagent` stamps, which
+  a Codex job never writes) — deleted the dir at **round end**, not at lease
+  expiry. `review_round_quarantine` takes the job-store **cwd** as a sixth
+  positional and records it CANONICALIZED beside `root`; it REFUSES a
+  `codex-plugin` block with no cwd (which is what makes retaining a genuinely
+  legacy block safe rather than unbounded), validates the assembled record and
+  its carry-over copy's own status BEFORE the rename — independently of the
+  caller's `set -e`, which bats' `run` disables — leaves the prior record
+  byte-identical and no orphan temp on failure, and the legacy diagnostic is
+  surfaced through the **sweep**, not only the resolver. A failed quarantine
+  write is the named outcome `failed codex-quarantine-failed <job-id>` (a new
+  `REVIEW_FAILURE_REASONS` token), on which the runbook **skips**
+  `review_round_cleanup` — guaranteeable precisely because it needs no second
+  write to the location whose write just failed. The round dir reaches dispatch
+  by DERIVATION (`dirname "$art"`), never as a new positional, validated against
+  a **positive liveness** predicate — a direct child of the canonical round
+  parent, not a symlink, unexpired lease; quarantined-ness deliberately not
+  consulted — scoped to the `codex-plugin` arm of the mode `case` and run before
+  the launch. **And the durable write is now STAGED:** `review_finalize_round`
+  gains a seventh positional `<staged>`, the `cross-reviewer` agent writes a
+  candidate instead of `review.md`, and the publish order is **snapshot promote
+  → install → fingerprint stamp** after `review_reviewers_table_valid` checks
+  the candidate's `## Reviewers` table against the round's outcomes and
+  `agents.toml` (cells resolved by header name, three GFM renderings accepted,
+  agent names matched literally). On a refusal `review.md` and
+  `review-snapshot.md` are byte-identical, no fingerprint is stamped, `status`
+  is not promoted, and **the quorum calculation is unchanged** — a malformed
+  artifact is a publishing fault, so the report is emitted either way and the
+  publish outcome is carried rather than returned early. `kind=code` plus a
+  staged candidate is a named exit 2, since `review-code` writes nothing
+  durable.
 - **`aux-delegator` is a pure dispatcher for review rounds (spec 0052).** In `review`
   mode it receives `payload_file` + `input_mode` + `cwd` and sends those bytes
   unmodified; it must not re-prefix the review template, re-inline context files, or
