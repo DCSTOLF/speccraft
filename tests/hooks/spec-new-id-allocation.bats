@@ -68,7 +68,12 @@ mkspec() {
 # `specs/.archive/0005-rust-language-support/spec.md:491`) and one inside an
 # HTML comment (as in `specs/.archive/0033-ci-regression-hardening/spec.md:12`).
 mkspec_prose_reservation() {
-  local root="$1" id="$2" fake="$3" dir="$root/specs/.archive/$2-prose"
+  # Two statements, not one `local`: bash expands EVERY argument of `local`
+  # before any of its assignments takes effect, so `dir="$root/…"` on the same
+  # line reads an unbound `$root` and dies under `set -u`. Caught here; the
+  # same shape in a lib would be a live defect.
+  local root="$1" id="$2" fake="$3"
+  local dir="$root/specs/.archive/$id-prose"
   mkdir -p "$dir"
   {
     printf -- '---\n'
@@ -77,7 +82,11 @@ mkspec_prose_reservation() {
     printf -- '---\n\n'
     printf '<!-- ID allocation: %s remains RESERVED (reserves-specs: ["%s"]) -->\n\n' "$fake" "$fake"
     printf 'Prose about the field, which reserves nothing:\n\n'
-    printf '      `reserves-specs: ["%s"]`. Optional; absent on most specs.\n' "$fake"
+    printf '      `reserves-specs: ["%s"]`. Optional; absent on most specs.\n\n' "$fake"
+    # And the strongest shape: COLUMN 0, but in the BODY rather than the
+    # frontmatter. Only a reader scoped to the frontmatter block can reject
+    # this one — a `^reserves-specs:` grep over the whole file cannot.
+    printf 'reserves-specs: ["%s"]\n' "$fake"
   } > "$dir/spec.md"
 }
 
