@@ -21,7 +21,7 @@ written to do: it proved the `codex-plugin` dispatch path works live
 confirmed and the detached broker actually stops — the one thing no stub can
 establish.
 
-It, and the work it set in motion, surfaced **ten defects that nothing else had
+It, and the work it set in motion, surfaced **eleven defects that nothing else had
 caught**: not 1,093 green bats, not a green Go suite, not nine spec-review
 rounds, not four cross-model code-review rounds, and not five CI jobs across
 Linux and macOS. That is the point worth recording. Each of these is invisible
@@ -56,6 +56,16 @@ invites exactly the miscount this spec already made once:
   `review_round_quarantine … codex-plugin` has 22 test call sites and zero
   production ones, so the suite exercises a path production never takes. Found
   while implementing AC3a, by neither a reviewer nor a job.
+- **Defect 11** is a **fatal zsh glob in `review_round_sweep`**, found the same
+  way: `for entry in "$parent"/*` and `for entry in "$parent"/.building-*` each
+  abort the whole function when their pattern matches nothing, because in zsh an
+  unmatched glob is a FATAL error — and zsh is the default shell on macOS. The
+  second pattern is unmatched in the **normal** case, so under zsh the sweep
+  reported published rounds and then **died**, reclaiming no abandoned builder
+  and returning non-zero to its caller. The repo had already written this exact
+  rule down for itself (`review_subagent_active_list` uses `find`, with a comment
+  naming the hazard) and the sweep violated it twice. **1112 green bats rows
+  could not see it, because bats runs under bash.**
 - **Defect 9** was found by **this spec's own review round**, and is the sharpest
   argument in the list: spec 0054 added per-verdict `mode`/`model`/`vendor`
   reporting (**AC23**; AC23a is the separate `single_vendor_approval` flag), the round report emits them correctly — and the
@@ -74,11 +84,16 @@ the audit, not with the smoke. **One was
 found by this spec's own cross-model review** — the `## Reviewers` table
 omission above — which is the process working as designed and is recorded here
 because the alternative reading, that the spec was right first time, would be
-false. **And one was found by neither: the unimplemented quarantine became
-visible only while implementing AC3a**, when a production writer was needed for
-a field this spec had just added and no production writer existed. That last
-route is the one with no check behind it at all — it was found by doing the
-work, which is not a process anything can be expected to run twice.
+false. **And TWO were found by neither — by doing the work.** The unimplemented
+quarantine (defect 10) became visible only while implementing AC3a, when a
+production writer was needed for a field this spec had just added and no
+production writer existed. The fatal zsh glob (defect 11) became visible only
+when AC3a's new diagnostic was run under zsh by hand, which nothing in the
+suite does for that function. That route is the one with **no check behind it
+at all** — both were found by doing the work, which is not a process anything
+can be expected to run twice, and it is why AC10's shell-parity requirement is
+written to cover the helpers this spec *touches* rather than only the ones it
+adds.
 
 Two consequences make this urgent rather than tidy. **The live smoke is red
 right now**, so the next engineer to run it sees two failures that have nothing
@@ -89,12 +104,16 @@ id by hand to avoid it.
 
 ## What
 
-Fix ten defects. Eight are small; two are not. The id allocator needs a helper,
-because the current "allocator" is an instruction in markdown telling a model to
-run `ls specs/`, and an instruction cannot be regression-tested. And the
-unimplemented Codex quarantine needs a new production helper plus wiring through
-the round lifecycle, because the missing call sits in a dispatch path that is
-not given the round dir at all.
+Fix eleven defects. Nine are small; two are not. The id allocator needs a
+helper, because the current "allocator" is an instruction in markdown telling a
+model to run `ls specs/`, and an instruction cannot be regression-tested. And
+the unimplemented Codex quarantine needs a new production helper plus wiring
+through the round lifecycle, because the missing call sits in a dispatch path
+that is not given the round dir at all. The eleventh — the fatal zsh glob in
+`review_round_sweep` — is a two-line change to a function this spec already
+modifies, and it is in scope because AC10 requires every helper this spec
+touches to run under **both** shells; shipping a sweep that dies on macOS from
+a spec about macOS-class defects would be the joke telling itself.
 
 1. **The live smoke's cwd.** `live_launch` in `tests/hooks/live-codex-smoke.bats`
    passes `$TEST_DIR` — a `mktemp` dir under `/tmp` — as the companion's
@@ -675,6 +694,25 @@ was observed active *before* the cancel and `cancelled` *after*.
     floor's assertions are intact — a row count plus the names, now **119
     identical plus one deliberately renamed** by AC9, stated that way so the
     rename cannot be confused with an accidental edit.
+    **Parity covers every helper this spec TOUCHES, not only the ones it
+    adds** — and `review_round_sweep` is the reason that distinction is
+    normative rather than tidy. Both of its loops iterated an unquoted glob
+    (`"$parent"/*` and `"$parent"/.building-*`), and in zsh an unmatched glob
+    is a **fatal** error, so the function aborted whenever either pattern
+    matched nothing. The second is unmatched in the **normal** case, so under
+    zsh — the default shell on macOS — the sweep reported published rounds and
+    then died, reclaiming no abandoned builder and returning non-zero. 1112
+    green bats rows could not see it because **bats runs under bash**, and the
+    repo had already written the rule down for itself in
+    `review_subagent_active_list` (`find`, not a glob, with a comment naming
+    this exact hazard). Required: `find` fed through a here-doc, so the loop
+    body stays in the current shell, with `LC_ALL=C sort` preserving the glob's
+    deterministic order. **Rows, each run in BOTH shells:** an empty rounds
+    parent completes; a parent with a published round but no `.building-` dir
+    reaches the builder loop and emits no `no matches found`; **and two
+    positive controls**, because proving the loop no longer aborts is worthless
+    if the fix reached that by never iterating — an expired `.building-` dir is
+    still reclaimed, and an unexpired one is still left alone.
     **That floor moves once AC3a/AC3b land, and the movement is accounted for
     rather than absorbed.** Every existing row that calls
     `review_round_quarantine … codex-plugin` gains a sixth argument (22 call

@@ -474,3 +474,104 @@ if printf "x" >&9 2>/dev/null; then echo "fd9-open"; else echo "fd9-CLOSED"; fi'
     return 1
   }
 }
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC10 — review_round_sweep must survive an unmatched glob
+#
+# Found by running the sweep under zsh while implementing AC3a's diagnostic
+# capture. In zsh an unmatched glob is a FATAL error, so `for entry in
+# "$parent"/*` and `for entry in "$parent"/.building-*` each abort the function
+# the moment their pattern matches nothing — an empty rounds parent for the
+# first, and NO `.building-` dir for the second, which is the normal case.
+#
+# The effect under zsh, which is the default shell on macOS: the sweep reports
+# published rounds (the first loop's output appears), then dies before the
+# builder-reclamation loop and returns non-zero, so abandoned `.building-`
+# dirs are never reclaimed and a caller sees a failure.
+#
+# The repo had already written this rule down for itself — `find`, not a glob,
+# in `review_subagent_active_list`, with a comment naming the exact hazard —
+# and then the sweep violated it twice. bats runs under bash, so 1112 green
+# rows could not see it.
+# ---------------------------------------------------------------------------
+
+@test "review_round_sweep survives an EMPTY rounds parent under both shells" {
+  require_zsh || return 1
+  local script out rc
+  script='mkdir -p .speccraft/.review-rounds
+review_round_sweep
+printf "swept rc=%s\n" "$?"'
+
+  for sh in bash zsh; do
+    out="$(in_shell "$sh" "$script")" || true
+    printf '%s\n' "$out" | grep -qF 'swept rc=0' || {
+      echo "$sh: the sweep did not complete over an empty parent:" >&2
+      printf '%s\n' "$out" >&2
+      return 1
+    }
+  done
+}
+
+@test "review_round_sweep reaches the builder loop under both shells when no .building- dir exists" {
+  require_zsh || return 1
+  local script out
+  # A published round exists, so the FIRST loop matches; nothing is
+  # `.building-*`, so only the second pattern is unmatched. This isolates the
+  # builder loop, which is the one that is unmatched in the normal case.
+  script='review_round_dir_create spec 0055 600 >/dev/null
+review_round_sweep
+printf "swept rc=%s\n" "$?"'
+
+  for sh in bash zsh; do
+    out="$(in_shell "$sh" "$script")" || true
+    printf '%s\n' "$out" | grep -qF 'swept rc=0' || {
+      echo "$sh: the sweep aborted before completing:" >&2
+      printf '%s\n' "$out" >&2
+      return 1
+    }
+    if printf '%s\n' "$out" | grep -qF 'no matches found'; then
+      echo "$sh: an unmatched glob was fatal:" >&2
+      printf '%s\n' "$out" >&2
+      return 1
+    fi
+  done
+}
+
+@test "review_round_sweep still reclaims an expired .building- dir under both shells" {
+  require_zsh || return 1
+  local script out
+  # The positive control: proving the loop no longer aborts is worthless if the
+  # fix reached it by never iterating. `1` is an expiry long past.
+  script='p="$(review_round_parent)"
+mkdir -p "$p/.building-1-aaaa"
+printf "payload\n" > "$p/.building-1-aaaa/payload.md"
+review_round_sweep >/dev/null
+printf "builder present=%s\n" "$([ -d "$p/.building-1-aaaa" ] && echo yes || echo no)"'
+
+  for sh in bash zsh; do
+    out="$(in_shell "$sh" "$script")" || true
+    printf '%s\n' "$out" | grep -qF 'builder present=no' || {
+      echo "$sh: an expired builder was not reclaimed:" >&2
+      printf '%s\n' "$out" >&2
+      return 1
+    }
+  done
+}
+
+@test "review_round_sweep leaves an UNexpired .building- dir alone under both shells" {
+  require_zsh || return 1
+  local script out
+  script='p="$(review_round_parent)"
+mkdir -p "$p/.building-99999999999-bbbb"
+review_round_sweep >/dev/null
+printf "builder present=%s\n" "$([ -d "$p/.building-99999999999-bbbb" ] && echo yes || echo no)"'
+
+  for sh in bash zsh; do
+    out="$(in_shell "$sh" "$script")" || true
+    printf '%s\n' "$out" | grep -qF 'builder present=yes' || {
+      echo "$sh: a live builder was reclaimed:" >&2
+      printf '%s\n' "$out" >&2
+      return 1
+    }
+  done
+}

@@ -350,14 +350,25 @@ review_round_sweep() {
     return 2
   }
 
-  local parent now entry name expiry rc
+  local parent now entry name expiry rc qdiag qrc dline
   parent="$(review_round_parent)"
   [ -d "$parent" ] || return 0
   now="$(date +%s)"
 
-  # Published rounds. The glob does not match dotfiles, so `.gitignore` and the
-  # `.building-` dirs are both out of this loop by construction.
-  for entry in "$parent"/*; do
+  # Published rounds. `! -name '.*'` keeps `.gitignore` and the `.building-`
+  # dirs out of this loop, which is what the previous `"$parent"/*` glob did by
+  # construction.
+  #
+  # `find`, not a glob, and fed through a here-doc rather than a pipe. In zsh
+  # an unmatched glob is a FATAL error, so `for entry in "$parent"/*` aborted
+  # the whole function the first time the parent was empty — and zsh is the
+  # default shell on macOS. The repo had already written this rule down for
+  # itself in `review_subagent_active_list` and the sweep violated it twice;
+  # bats runs under bash, so the suite could not see it. A here-doc keeps the
+  # loop in the CURRENT shell, so the reporting below is not trapped in a
+  # subshell. `LC_ALL=C sort` preserves the glob's deterministic order.
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
     [ -d "$entry" ] || continue
     [ ! -L "$entry" ] || continue
     rc=0
@@ -383,7 +394,17 @@ review_round_sweep() {
           # terminal status. A non-zero return means "still quarantined", which
           # is also what every error path returns — so an unprobeable record is
           # retained and reported rather than reclaimed on a failed probe.
-          if review_round_quarantine_resolve "$entry" >/dev/null 2>&1; then
+          # The resolver's OWN diagnostics are captured and re-emitted, one
+          # grep-able line per retained block, each prefixed with the entry.
+          # Discarding them (which this did until AC3a) left an operator with
+          # only the generic line below — and that line names just the FIRST
+          # block, because `_review_quarantine_field` stops at the first match.
+          # So a record whose second block was the unresolvable one reported
+          # the first block's id and no reason at all, which is how spec 0054's
+          # round 9 defect hid: a swallowed refusal reads as silence.
+          qrc=0
+          qdiag="$(review_round_quarantine_resolve "$entry" 2>&1)" || qrc=$?
+          if [ "$qrc" -eq 0 ]; then
             review_round_reclaim "$entry" >/dev/null 2>&1 || \
               printf '%s: retained after resolve, cleanup refused %s\n' \
                 "$entry" "$(_review_iso_now)"
@@ -393,6 +414,18 @@ review_round_sweep() {
               "$(_review_quarantine_field "$entry" outcome)" \
               "$(_review_quarantine_field "$entry" id)" \
               "$(_review_iso_now)"
+            # STDOUT, like every other line this sweep prints: the resolver
+            # reports via stderr, but an operator pipes the sweep's stdout.
+            # `<<EOF` rather than a pipe, so no subshell and no `wait`-family
+            # construct — both of which behave differently under zsh.
+            if [ -n "$qdiag" ]; then
+              while IFS= read -r dline; do
+                [ -n "$dline" ] || continue
+                printf '%s: %s\n' "$entry" "$dline"
+              done <<EOF
+$qdiag
+EOF
+            fi
           fi
         else
           # RECLAIM, not cleanup: the lease has expired, so this round is
@@ -406,10 +439,16 @@ review_round_sweep() {
         fi
         ;;
     esac
-  done
+  done <<EOF
+$(find "$parent" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | LC_ALL=C sort)
+EOF
 
-  # Abandoned builders, judged on their own encoded expiry.
-  for entry in "$parent"/.building-*; do
+  # Abandoned builders, judged on their own encoded expiry. `find` for the same
+  # reason as above, and this loop is the one that matters: an unmatched
+  # `.building-*` is the NORMAL case, so under zsh the sweep died here on
+  # essentially every run, after reporting but before reclaiming anything.
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
     [ -d "$entry" ] || continue
     [ ! -L "$entry" ] || continue
     name="${entry##*/}"
@@ -425,7 +464,9 @@ review_round_sweep() {
     if [ "$now" -ge "$expiry" ]; then
       review_round_cleanup "$entry" >/dev/null 2>&1 || true
     fi
-  done
+  done <<EOF
+$(find "$parent" -mindepth 1 -maxdepth 1 -name '.building-*' 2>/dev/null | LC_ALL=C sort)
+EOF
   return 0
 }
 

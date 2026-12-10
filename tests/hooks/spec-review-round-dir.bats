@@ -1515,3 +1515,112 @@ write_two_blocks() {
     return 1
   }
 }
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC3a — the diagnostic reaches the operator through the SWEEP
+#
+# The sweep calls `review_round_quarantine_resolve "$entry" >/dev/null 2>&1`,
+# discarding BOTH streams, and then prints a generic retention line built from
+# `_review_quarantine_field`, which stops at the FIRST match. So a direct
+# resolver test can pass while an operator running the sweep cannot tell why a
+# block survived or how to release it safely — which is exactly how spec 0054's
+# round 9 defect hid, its `|| true` swallowing a refusal.
+# ---------------------------------------------------------------------------
+
+# mixed_quarantine <round-dir> <root> — a legacy codex block with NO cwd
+# followed by a new-format block carrying one. Hand-written, because the
+# writer now refuses to produce the legacy shape.
+mixed_quarantine() {
+  local d="$1" root="$2"
+  {
+    printf 'id task-legacy\n'
+    printf 'outcome codex-cancel-unconfirmed\n'
+    printf 'mode codex-plugin\n'
+    printf 'at 2026-01-01T00:00:00Z\n'
+    printf 'root %s\n' "$root"
+    printf '\n'
+    printf 'id task-modern\n'
+    printf 'outcome codex-cancel-unconfirmed\n'
+    printf 'mode codex-plugin\n'
+    printf 'at 2026-01-01T00:00:00Z\n'
+    printf 'root %s\n' "$root"
+    printf 'cwd %s\n' "$REPO"
+  } > "$d/quarantine"
+}
+
+@test "the sweep over a mixed quarantine file names the missing-cwd block and clears only the new-format one" {
+  source "$LIB"
+  codex_stub_env
+  local d root out
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+  mixed_quarantine "$d" "$(cd "$root" && pwd -P)"
+  printf 'expires_at 1\n' > "$d/lease"
+
+  # The modern block's job is terminal, so it is resolvable; the legacy block
+  # cannot be probed at all and must be retained.
+  export STUB_CODEX_STATUS_SEQUENCE='cancelled'
+  out="$TEST_DIR/sweep.out"
+  review_round_sweep > "$out" 2>/dev/null || true
+
+  # (a) The diagnostic is on STDOUT, naming the block. Asserted on an extracted
+  # line rather than on all of $output: the resolver writes via review_error to
+  # stderr, the sweep's retention lines go to stdout, and bats merges the two —
+  # so an $output assertion would be satisfied by the wrong stream.
+  grep -qE "quarantine-missing-cwd .*task-legacy|task-legacy.*quarantine-missing-cwd" "$out" || {
+    echo "the sweep did not surface the missing-cwd diagnostic on stdout:" >&2
+    cat "$out" >&2
+    return 1
+  }
+  # ...and it names the dir it is talking about, since a sweep reports many.
+  grep -qF -- "$d" "$out" || {
+    echo "the diagnostic does not name the round dir:" >&2
+    cat "$out" >&2
+    return 1
+  }
+
+  # (b) + (c) the legacy block is retained, the modern one cleared.
+  [ -d "$d" ] || { echo "the sweep deleted a dir holding an unresolvable block" >&2; return 1; }
+  [ -f "$d/quarantine" ] || { echo "the legacy block was not retained" >&2; return 1; }
+  grep -q '^id task-legacy' "$d/quarantine" || {
+    echo "the legacy block is gone:" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  }
+  if grep -q '^id task-modern' "$d/quarantine"; then
+    echo "the resolvable block should have been cleared:" >&2
+    cat "$d/quarantine" >&2
+    return 1
+  fi
+  [ "$(review_round_quarantine_count "$d")" -eq 1 ]
+}
+
+@test "the sweep's missing-cwd report fails when the resolver output is suppressed" {
+  source "$LIB"
+  codex_stub_env
+  local d root dir out
+  d="$(review_round_dir_create spec 0055 600)"
+  root="$TEST_DIR/root-a"
+  make_companion_root "$root"
+  mixed_quarantine "$d" "$(cd "$root" && pwd -P)"
+  printf 'expires_at 1\n' > "$d/lease"
+
+  # Restore the pre-AC3a suppression. Without this bite row the assertion above
+  # could be satisfied by the generic retention line, which names only the
+  # FIRST block because `_review_quarantine_field` stops at the first match.
+  dir="$(mutant_round_lib 's|review_round_quarantine_resolve "$entry" 2>&1|review_round_quarantine_resolve "$entry" 2>/dev/null|')" || {
+    echo "the suppression mutation changed nothing — the sweep no longer captures the resolver" >&2
+    return 1
+  }
+
+  export STUB_CODEX_STATUS_SEQUENCE='cancelled'
+  out="$TEST_DIR/sweep-muted.out"
+  bash -c ". '$dir/review.lib.sh' && cd '$REPO' && review_round_sweep" > "$out" 2>/dev/null || true
+
+  if grep -q 'quarantine-missing-cwd' "$out"; then
+    echo "the diagnostic survived the suppression, so the row does not prove the capture:" >&2
+    cat "$out" >&2
+    return 1
+  fi
+}
