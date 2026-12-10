@@ -290,10 +290,14 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
 
 ## AC8 / 8a / 8b — spec id allocation
 
-- [ ] T28 — RED: new `tests/hooks/spec-new-id-allocation.bats` (AC8)
+- [x] T28 — RED: new `tests/hooks/spec-new-id-allocation.bats` (AC8)
   - red observed: no `spec_new_next_id` exists; `commands/spec/new.md:37` is an instruction to a model, which is why nothing could regression-test it.
   - `reserves-specs` is read from **frontmatter only** — `0005`'s own spec names the field in backticked body prose, so a loose grep reads prose as a reservation.
   - two **run** mutants: a test-local `naive_next_id` reproducing the shipped `ls specs/` rule returns a colliding id; an allocator ignoring reservations returns the reserved id.
+  - red observed: **16 of 18 red**. The two green are the premise row proving this repo really has specs in BOTH trees (without which the live rows could not demonstrate an archive-blind defect at all) and the `ls specs/` mutation control.
+  - ⚠ **DEVIATION from the plan, deliberate.** The planned row name was *"returns 0056 for this repo's live tree"*, and a literal is a **time bomb**: it reds the moment spec 0056 is created — a test that breaks on the next ordinary use of the thing it tests. The row now derives the expectation (`live_max_id` + 1) and additionally asserts the result is strictly above **every** id the collector finds, which is the property the arithmetic is only a proxy for. T29's `done:` predicate is adjusted to match. Pinning a literal would also have repeated the AC9 defect this spec is fixing: a name that states something the body cannot keep.
+  - the live gap is real and load-bearing: spec 0005 reserves `0006` and **0006 was never used**, so this repo carries a permanent hole that a reservation-blind allocator would hand out.
+  - the prose fixture reproduces **both shapes this repo actually contains** — a backticked INDENTED mention (`0005/spec.md:491`) and one inside an HTML comment (`0033/spec.md:12`) — plus a **column-0 mention in the BODY**, which only a frontmatter-scoped reader can reject.
   done: $ grep -qF '@test "spec_new_next_id returns 0056 for this repo'"'"'s live tree"' tests/hooks/spec-new-id-allocation.bats && grep -qF '@test "spec_new_next_id returns 0001 for an empty fixture"' tests/hooks/spec-new-id-allocation.bats && grep -qF '@test "spec_new_next_id skips an id reserved by reserves-specs at max+1"' tests/hooks/spec-new-id-allocation.bats && grep -qF '@test "reserves-specs is read from frontmatter only, never from prose"' tests/hooks/spec-new-id-allocation.bats && grep -qF '@test "an allocator that scans only specs slash returns a colliding id on the archived fixture"' tests/hooks/spec-new-id-allocation.bats
 
 - [ ] T29 — GREEN: `spec_new_next_id <repo-root>` in `commands/spec/new.lib.sh` (AC8)
@@ -301,14 +305,14 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
   - iterate with `while IFS= read -r`, **never** `for x in $list` — that iterates once under zsh, the exact shape AC10 names.
   done: $ grep -q '^spec_new_next_id()' commands/spec/new.lib.sh && grep -qF '.archive' commands/spec/new.lib.sh && grep -qF 'reserves-specs' commands/spec/new.lib.sh && test "$(bash -c '. ./commands/spec/new.lib.sh && spec_new_next_id "$PWD"')" = "0056" && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-new-id-allocation.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0
 
-- [ ] T30 — RED: the standing id-uniqueness row (AC8a)
+- [x] T30 — RED: the standing id-uniqueness row (AC8a)
   - ⚠ this row starts **green** on the live tree (53 ids, 0 duplicates), so it must be proven to bite: the bite fixture holds one id in `specs/` and the **same id archived** — the exact shape the archive-blind allocator would have produced, not merely a duplicate within one directory.
   done: $ grep -qF '@test "no spec id appears twice across specs and specs archive"' tests/hooks/spec-new-id-allocation.bats && grep -qF '@test "the duplicate-id row fails on a fixture holding one id in specs and the same id archived"' tests/hooks/spec-new-id-allocation.bats
 
 - [ ] T31 — GREEN: the `spec_ids_for <root>` collector, naming the duplicates in its message (AC8a)
   done: $ grep -qF 'spec_ids_for' tests/hooks/spec-new-id-allocation.bats && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-new-id-allocation.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0
 
-- [ ] T32 — RED: the bootstrap ordering and the shipped step-4 invocation (AC8b)
+- [x] T32 — RED: the bootstrap ordering and the shipped step-4 invocation (AC8b)
   - red observed: `new.md` sources the lib in **step 5** while allocating in **step 4**, so a `spec_new_next_id` call dropped into step 4 as-is invokes an **unsourced function**.
   - the ordering row compares line numbers; the invocation row **extracts and RUNS** the shipped step-4 text against a fixture with archived ids and a reservation, and asserts the scaffold was created at the **returned** id.
   done: $ grep -qF '@test "new.md sources the lib before it allocates an id"' tests/hooks/spec-new-id-allocation.bats && grep -qF '@test "the shipped step-4 invocation, extracted and RUN, allocates on a fixture with archived ids and a reservation"' tests/hooks/spec-new-id-allocation.bats && grep -qF '@test "the extracted invocation fails when its return value is discarded"' tests/hooks/spec-new-id-allocation.bats && grep -qF '@test "the ls-specs absence row bites when the instruction is restored"' tests/hooks/spec-new-id-allocation.bats
