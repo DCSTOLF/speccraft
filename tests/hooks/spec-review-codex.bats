@@ -1632,13 +1632,48 @@ count_calls() {
 # terminal yet" to a polling adapter, so the round reports a 300 s timeout.
 # ---------------------------------------------------------------------------
 
+# live_round_art [basename] — publish a live round dir with an artifact inside
+# it, SETTING `CODEX_ROUND_DIR` and `CODEX_ART`.
+#
+# AC3b: a codex-plugin dispatch's artifact must live in the round dir that
+# would have to be quarantined if a cancel could not be confirmed, so every
+# fixture that reaches the LAUNCH needs one. A `mktemp` artifact stays correct
+# for `cli`/`acp` and for the rows refused at PREFLIGHT — unavailability
+# outranks this check — which is why those fixtures are deliberately left
+# alone rather than uniformly "fixed".
+#
+# It SETS VARIABLES and prints nothing, and every caller invokes it WITHOUT
+# command substitution. That is deliberate: `x="$(helper)"` runs the helper in
+# a SUBSHELL, so anything it assigns is discarded before the caller can read
+# it. This is the very trap `review_round_dir_create` documents for
+# `REVIEW_ROUND_BUILD_NAME` — and the first draft of this helper walked into
+# it, echoing the artifact path while setting `CODEX_ROUND_DIR` on the side,
+# which red-ed five rows with `CODEX_ROUND_DIR: unbound variable`.
+#
+# One round dir per test, reused across calls, so two artifacts in one row
+# belong to the same round the way they do in production. Nothing leaks
+# between tests: bats gives each row a fresh shell and setup() a fresh
+# TEST_DIR, which is what the rounds parent hangs off.
+live_round_art() {
+  local name="${1:-codex.payload}"
+  mkdir -p "$FAKE_REPO/.speccraft"
+  [ -n "${CODEX_ROUND_DIR:-}" ] && [ -d "${CODEX_ROUND_DIR:-}" ] \
+    || CODEX_ROUND_DIR="$(review_round_dir_create spec 0055 600)"
+  CODEX_ART="$CODEX_ROUND_DIR/$name"
+  printf 'Reply with a verdict.\n' > "$CODEX_ART"
+  export CODEX_ROUND_DIR CODEX_ART
+}
+
 # codex_dispatch_registry — a one-agent codex-plugin registry plus a payload.
 codex_dispatch_registry() {
   write_registry "[[agents]]
 name = \"codex\"
 mode = \"codex-plugin\"
 plugin_root = \"$TEST_DIR/root\""
-  printf 'Reply with a verdict.\n' > "$TEST_DIR/payload"
+  # The payload lives in a live round dir (AC3b). Exported alongside
+  # REVIEW_CODEX_LAST_ERR below because the mutation rows dispatch in a child
+  # shell and must reach the same artifact.
+  live_round_art codex.payload
   # `_review_codex_dispatch` redirects a helper's stderr to this path and then
   # lifts the reason token out of it; the production caller
   # (`review_dispatch_agent`) mktemps it before dispatching, so a test driving
@@ -1764,10 +1799,10 @@ argv_cwd_values() {
   # TWO dispatches, because `result` and `cancel` are mutually exclusive
   # branches of one lifecycle: a job that terminates is collected, a job that
   # outlives its budget is cancelled. Both append to the same argv log.
-  _review_codex_dispatch "$TEST_DIR/agents.toml" codex "$TEST_DIR/payload" "$cwd" 10 \
+  _review_codex_dispatch "$TEST_DIR/agents.toml" codex "$CODEX_ART" "$cwd" 10 \
     >/dev/null 2>&1 || true
   STUB_CWD_STATUS=running \
-    _review_codex_dispatch "$TEST_DIR/agents.toml" codex "$TEST_DIR/payload" "$cwd" 2 \
+    _review_codex_dispatch "$TEST_DIR/agents.toml" codex "$CODEX_ART" "$cwd" 2 \
     >/dev/null 2>&1 || true
 
   # `setup` is excluded deliberately: it is a readiness probe with no job store
@@ -1829,7 +1864,7 @@ argv_cwd_values() {
     return 1
   }
 
-  run _review_codex_dispatch "$TEST_DIR/agents.toml" codex "$TEST_DIR/payload" "$outside" 10
+  run _review_codex_dispatch "$TEST_DIR/agents.toml" codex "$CODEX_ART" "$outside" 10
   [ "$status" -eq 0 ] || {
     echo "the dispatch could not resolve its own job from an outside cwd:" >&2
     printf '%s\n' "$output" >&2
@@ -1857,7 +1892,7 @@ codex_dispatch_in() {
     . "$1/review.lib.sh"
     REVIEW_CODEX_POLL_INTERVAL_S=1
     _review_codex_dispatch "$2" codex "$3" "$4" "$5"
-  ' _ "$1" "$TEST_DIR/agents.toml" "$TEST_DIR/payload" "$2" "$3" 2>&1 || true
+  ' _ "$1" "$TEST_DIR/agents.toml" "$CODEX_ART" "$2" "$3" 2>&1 || true
 }
 
 # mutant_lib_dir <sed-expr> — a COPY of commands/spec/ whose
@@ -2017,7 +2052,11 @@ mode = "codex-plugin"'
   plant_codex_binary
   make_companion_root "$TEST_DIR/root" 1.0.6
   write_installed "[{ \"scope\": \"user\", \"installPath\": \"$TEST_DIR/root\", \"version\": \"1.0.6\" }]"
-  printf 'payload\n' > "$TEST_DIR/art.md"
+  # A LIVE round artifact (AC3b): this row reaches the LAUNCH, so the
+  # round-dir precondition applies. The rows refused at PREFLIGHT keep their
+  # mktemp artifact deliberately — unavailability outranks this check, and
+  # giving them one would hide that precedence rather than test it.
+  live_round_art codex.payload
   write_registry '[[agents]]
 name = "codex"
 mode = "codex-plugin"'
@@ -2029,7 +2068,7 @@ mode = "codex-plugin"'
     return 1
   }
 
-  run review_dispatch_agent "$TEST_DIR/agents.toml" codex "$TEST_DIR/art.md"
+  run review_dispatch_agent "$TEST_DIR/agents.toml" codex "$CODEX_ART"
   # The dispatch must actually have succeeded, or "no codex binary ran" is
   # again vacuous — a failure before launch runs nothing either.
   [ "$status" -eq 0 ] || {
@@ -2084,13 +2123,16 @@ mode = "codex-plugin"'
   codex_env
   make_companion_root "$TEST_DIR/root" 1.0.6
   write_installed "[{ \"scope\": \"user\", \"installPath\": \"$TEST_DIR/root\", \"version\": \"1.0.6\" }]"
-  printf 'payload\n' > "$TEST_DIR/art.md"
+  # A LIVE round artifact (AC3b): this row reaches the LAUNCH. See the note on
+  # the no-codex-binary row above for why the preflight-refused rows keep a
+  # mktemp artifact.
+  live_round_art codex.payload
   write_registry '[[agents]]
 name = "codex"
 mode = "codex-plugin"'
   REVIEW_CODEX_POLL_INTERVAL_S=1
 
-  run review_dispatch_agent "$TEST_DIR/agents.toml" codex "$TEST_DIR/art.md"
+  run review_dispatch_agent "$TEST_DIR/agents.toml" codex "$CODEX_ART"
   [ "$status" -eq 0 ] || {
     echo "a ready agent must dispatch; got ($status): $output" >&2
     return 1
@@ -2699,7 +2741,12 @@ EOS
 # ---------------------------------------------------------------------------
 
 # round_dispatch_env — the shipped codex-plugin dispatch wired up, plus a LIVE
-# round dir under the canonical parent. Echoes the round dir.
+# round dir under the canonical parent.
+#
+# SETS `CODEX_ROUND_DIR` and `CODEX_ART`; prints nothing, and is called without
+# command substitution, for the reason `live_round_art` spells out. It also
+# sets `REVIEW_CODEX_POLL_INTERVAL_S`, which a subshell would have silently
+# discarded — leaving the short-timeout rows polling on the 5 s default.
 #
 # Uses the PLAIN stub, which `codex_env` already symlinks in, rather than the
 # cwd-keyed one: it is the only stub with a knob for an UNCONFIRMED cancel
@@ -2708,11 +2755,14 @@ EOS
 # produce a CONFIRMED cancel — useless for the append row below.
 round_dispatch_env() {
   make_companion_root "$TEST_DIR/root" 1.0.6
+  # `codex_dispatch_registry` already creates the live round dir and exports
+  # it, so this reuses that ONE dir rather than publishing a second alongside
+  # it — two live rounds in the parent would make the refusal diagnostics
+  # below ambiguous about which dir they are talking about.
   codex_dispatch_registry
-  mkdir -p "$FAKE_REPO/.speccraft" "$TEST_DIR/job-store"
+  mkdir -p "$TEST_DIR/job-store"
   REVIEW_CODEX_POLL_INTERVAL_S=1
   : > "$ARGV_LOG"
-  review_round_dir_create spec 0055 600
 }
 
 # round_art <dir> — a payload artifact inside <dir>, echoing its path.
@@ -2731,7 +2781,7 @@ a_job_was_launched() {
 @test "a codex-plugin dispatch whose artifact is not inside a round dir is refused by name, with NO job launched" {
   source "$LIB"
   codex_env
-  round_dispatch_env >/dev/null
+  round_dispatch_env
   local art="$TEST_DIR/loose.payload"
   printf 'Reply with a verdict.\n' > "$art"
   : > "$ARGV_LOG"
@@ -2756,9 +2806,8 @@ a_job_was_launched() {
 @test "the same shipped invocation with a valid round artifact dispatches normally" {
   source "$LIB"
   codex_env
-  local d art
-  d="$(round_dispatch_env)"
-  art="$(round_art "$d")"
+  round_dispatch_env
+  local art="$CODEX_ART"
   : > "$ARGV_LOG"
 
   # The PAIRED POSITIVE. Without it a dispatcher that refused every artifact
@@ -2784,7 +2833,8 @@ a_job_was_launched() {
   source "$LIB"
   codex_env
   local d nested art
-  d="$(round_dispatch_env)"
+  round_dispatch_env
+  d="$CODEX_ROUND_DIR"
   nested="$d/nested"
   mkdir -p "$nested"
   # The nested dir is given a VALID LEASE, copied from its parent. Without
@@ -2816,8 +2866,9 @@ a_job_was_launched() {
   source "$LIB"
   codex_env
   local d art
-  d="$(round_dispatch_env)"
-  art="$(round_art "$d")"
+  round_dispatch_env
+  d="$CODEX_ROUND_DIR"
+  art="$CODEX_ART"
   # Expired in the past: a concurrent sweep can reclaim this dir before the
   # cancel path writes anything into it.
   review_round_lease_write "$d" "$(( $(date +%s) - 10 ))"
@@ -2848,8 +2899,9 @@ a_job_was_launched() {
   source "$LIB"
   codex_env
   local d art
-  d="$(round_dispatch_env)"
-  art="$(round_art "$d")"
+  round_dispatch_env
+  d="$CODEX_ROUND_DIR"
+  art="$CODEX_ART"
 
   # An UNRELATED agent's quarantine. Refusing a dir that already holds a block
   # would lose this reviewer to another agent's failure — silently, since at

@@ -961,6 +961,80 @@ review_codex_unavailable_message() {
 # On success the reviewer's response goes to stdout. Every failure emits one
 # `failed <token>` line (or `timeout`) and returns non-zero, so the caller
 # records an outcome rather than a verdict.
+# _review_codex_round_dir_live <dir> — is this a live review round dir?
+#
+# POSITIVE liveness, three clauses, and "not quarantined" is deliberately NOT
+# one of them:
+#
+#   1. a DIRECT CHILD of the canonical `review_round_parent`
+#   2. not a symlink
+#   3. holding an UNEXPIRED lease
+#
+# Clause 1 is "direct child", not "inside". `review_round_sweep` iterates
+# direct children only, so a quarantine written one level down protects
+# nothing at all — the sweep never visits it, and the dispatch would have
+# bought the operator a guarantee that cannot engage.
+#
+# Clause 2 runs BEFORE anything is resolved through the path, because clause 1
+# canonicalizes and a symlink would otherwise canonicalize to its target and
+# pass. The sweep reclaims by path, so a link pointing into a round dir is not
+# that round dir.
+#
+# Clause 3 refuses a dir a concurrent sweep may reclaim before the cancel path
+# writes anything into it. A missing or unreadable lease is refused too: the
+# sweep's own rule is "no lease ⇒ reclaim", so such a dir is not merely
+# unverifiable, it is actively collectable.
+#
+# Quarantine state is NOT consulted. `review_round_quarantine` appends
+# deliberately (round 8 — one round can have two reviewers whose stop never
+# confirmed), so refusing a dir that already holds a block would lose a
+# reviewer to an unrelated agent's failure, silently, and would make the
+# two-block case the writer exists to serve unreachable in production.
+#
+# The clause it failed is NAMED on stderr. Three refusals that read the same
+# tell an operator nothing about which one to fix.
+#
+# No directory enumeration anywhere: the predicate is a `dirname` comparison,
+# so there is no `for f in "$parent"/*` to be fatal on an unmatched glob under
+# zsh — the class defect 11 hit twice in `review_round_sweep`.
+_review_codex_round_dir_live() {
+  local dir="${1:-}" parent canon_parent canon_dir lrc=0
+  [ -n "$dir" ] || {
+    review_error "_review_codex_round_dir_live: dir required"
+    return 2
+  }
+  [ -d "$dir" ] || {
+    review_error "_review_codex_round_dir_live: '$dir' is not a directory"
+    return 1
+  }
+  [ ! -L "${dir%/}" ] || {
+    review_error "_review_codex_round_dir_live: '$dir' is a symlink; a review round dir must be the real directory, because the sweep reclaims by path"
+    return 1
+  }
+
+  parent="$(review_round_parent)"
+  canon_parent="$(_review_canonical_dir "$parent")"
+  canon_dir="$(_review_canonical_dir "$dir")"
+  [ "$(dirname "$canon_dir")" = "$canon_parent" ] || {
+    review_error "_review_codex_round_dir_live: '$dir' is not a direct child of the review-rounds parent ($canon_parent); the sweep visits direct children only, so a quarantine written anywhere else would never be seen"
+    return 1
+  }
+
+  review_round_lease_expired "$canon_dir" || lrc=$?
+  case "$lrc" in
+    0)
+      review_error "_review_codex_round_dir_live: '$dir' lease has expired; a concurrent sweep may reclaim it before an unconfirmed cancel could quarantine it"
+      return 1
+      ;;
+    1) : ;;
+    *)
+      review_error "_review_codex_round_dir_live: '$dir' has no readable lease; the sweep's own rule is that a round dir without a lease is reclaimable, so this one is actively collectable"
+      return 1
+      ;;
+  esac
+  return 0
+}
+
 _review_codex_dispatch() {
   local toml="$1" agent="$2" art="$3" cwd="$4" timeout_s="$5"
 
@@ -979,6 +1053,36 @@ _review_codex_dispatch() {
     printf 'failed codex-plugin-unavailable %s\n' "$reason"
     review_error "$(review_codex_unavailable_message "$reason")"
     return 1
+  fi
+
+  # AC3b: the round dir is DERIVED from the artifact, never threaded in as a
+  # new positional, and the derivation is VALIDATED rather than assumed. The
+  # artifact path is already a round-dir contract at every shipped site —
+  # `commands/spec/review.md:155` passes `$ROUND_DIR/$agent.payload`, and both
+  # runbook forms pass it literally — so no call site changes and no call site
+  # can get it wrong.
+  #
+  # Placed HERE, and the placement is load-bearing at both ends. Ahead of
+  # preflight, an uninstalled plugin would report this refusal instead of
+  # `codex-plugin-unavailable`: unavailability outranks it. After the launch,
+  # the refusal would arrive with a real Codex turn already running and nothing
+  # to quarantine it with — the exact situation the check exists to prevent.
+  #
+  # Scoped to codex-plugin by construction: this function is only reached from
+  # that arm of `review_dispatch_agent`'s mode `case`. A `cli` or `acp`
+  # dispatch legitimately carries a `mktemp` artifact in no round dir, and a
+  # check ahead of the `case` would refuse most of them.
+  #
+  # Return 2, with NO outcome line: this is a caller contract violation, the
+  # same species as the "payload artifact not found" refusal in
+  # `review_dispatch_agent`, not a reviewer that failed. A `failed <reason>`
+  # line here would mean inventing a round outcome for the orchestrator's own
+  # mistake.
+  local round_dir
+  round_dir="$(dirname "$art")"
+  if ! _review_codex_round_dir_live "$round_dir"; then
+    review_error "_review_codex_dispatch: agent \"$agent\" is mode codex-plugin, so its artifact must live in the round dir that would have to be quarantined if a cancel could not be confirmed; pass \"\$ROUND_DIR/\$agent.payload\". No job was launched."
+    return 2
   fi
 
   local argv_file launch_file result_file
@@ -1017,13 +1121,14 @@ _review_codex_dispatch() {
     # The job outlived its budget. Cancel, and CONFIRM — an unconfirmed cancel
     # is never reported as a plain timeout, because the reviewer may still be
     # running.
-    local cancel_rc=0 round_dir
+    local cancel_rc=0
     review_codex_job_cancel "$root" "$job_id" "$cwd" || cancel_rc=$?
     if [ "$cancel_rc" -ne 0 ]; then
-      # The round dir is the artifact's parent: the round owns the payload it
-      # handed to this dispatch, and that payload plus `<agent>.out` are
-      # exactly what the operator needs to finish the turn by hand.
-      round_dir="$(dirname "$art")"
+      # `$round_dir` is the one validated before the launch — derived ONCE.
+      # Deriving it again here would be a drift seam: the dir that was checked
+      # and the dir that gets quarantined must be the same dir by construction,
+      # not by two expressions that happen to agree today.
+      #
       # Guarded explicitly, not left to ambient errexit. This helper ALWAYS
       # returns non-zero — that is its contract, both outcomes are failures —
       # so an unguarded call under `set -e` (set at review.lib.sh:29) would
