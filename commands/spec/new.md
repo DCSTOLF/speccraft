@@ -34,16 +34,28 @@ Steps:
    referent NEVER blocks `spec:new`; the helper surfaces a non-fatal note and
    proceeds (spec §Lifecycle, AC8). A `closed` brief/design is an ideal source.
 
-4. Allocate next ID: run `ls specs/ 2>/dev/null` to list existing spec dirs,
-   take the highest NNNN prefix + 1 (or 0001 if none). Slugify "$1"
-   (lowercase, kebab-case, drop non-[a-z0-9-]).
-
-5. **Bootstrap + scaffold via the lib.**
+4. **Bootstrap, then allocate the next ID via the lib.** The bootstrap is
+   HERE, ahead of the allocation, and that ordering is the point: the function
+   that allocates is defined by the `source` below, so an allocation written
+   before it would call an unsourced function.
    ```bash
    PLUGIN_ROOT="$(speccraft-state plugin-root)"
    REPO_ROOT="$(speccraft-state find-root)"
    source "$PLUGIN_ROOT/commands/spec/new.lib.sh"
-   SPEC="$REPO_ROOT/specs/<id>-<slug>/spec.md"
+   NEXT_ID="$(spec_new_next_id "$REPO_ROOT")"
+   ```
+   `spec_new_next_id` scans `specs/` **and `specs/.archive/`** and honours
+   `reserves-specs`. Do **not** derive the id by listing `specs/` yourself:
+   consolidation moves a closed spec into `specs/.archive/<id>-<slug>/`, so
+   that listing sees a handful of live directories where dozens of ids exist
+   and the id it yields COLLIDES with an archived spec — silently, permanently,
+   and leaving every cross-reference by id ambiguous.
+
+   Then slugify "$1" (lowercase, kebab-case, drop non-[a-z0-9-]).
+
+5. **Scaffold via the lib**, using `$NEXT_ID` from step 4.
+   ```bash
+   SPEC="$REPO_ROOT/specs/$NEXT_ID-<slug>/spec.md"
    ```
    - **Plain (no `--from`):** `spec_new_scaffold "$SPEC" "<id>" "<title>" "$(date +%F)" "$REPO_ROOT"`.
      This writes NO `informed-by` key — byte-shape parity with a today's spec.

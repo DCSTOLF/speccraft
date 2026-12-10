@@ -589,7 +589,17 @@ start_single_use_source() {
   fifo="$TEST_DIR/.speccraft/conventions.md"
   start_single_use_source "$fifo"
   two_pass_size="$(wc -c < "$fifo" | tr -d ' ')"
-  two_pass_index="$(grep -E '^## |^### ' "$fifo" || true)"
+  # The second pass is BOUNDED. The writer's three extra `: > "$fifo"` opens do
+  # NOT block when a reader is already attached, so all three can be consumed
+  # inside the first read's open window — and then the second read finds no
+  # writer and blocks in open() forever. Observed hanging roughly half the runs
+  # in this container, with `grep` parked in the kernel's `wait_for_partner`.
+  #
+  # `timeout` turns "no writer left" into "reads nothing", which is the SAME
+  # conclusion this test asserts — a second pass does not see the content — but
+  # reached deterministically instead of by a race the helper's own comment
+  # assumed could not happen.
+  two_pass_index="$(timeout 10 grep -E '^## |^### ' "$fifo" || true)"
   [ "$two_pass_size" -gt 0 ]
   [ -z "$two_pass_index" ]
 }
@@ -1491,7 +1501,7 @@ largest_archived_spec() {
     echo "compression ratio eroded: tiered=$tiered full=$full (want full >= 2x tiered)"; return 1; }
 }
 
-@test "the live .speccraft plus the largest archived spec composes under the argv limit while a full paste exceeds it by more than 2x" {
+@test "the live .speccraft plus the largest archived spec composes under the payload limit while a full paste exceeds the argv limit by more than 2x" {
   local archive="$PLUGIN_DIR/specs/.archive" spec tiered full
   # A fresh clone or a shallow CI checkout has no archive. SKIP with a stated
   # reason rather than failing or — worse — passing vacuously.
@@ -1507,7 +1517,14 @@ largest_archived_spec() {
   source "$LIB"
   cd "$PLUGIN_DIR"
   # Selected DYNAMICALLY: no hard-coded path and no hard-coded byte count, so an
-  # unrelated spec:close cannot red this and neither can a new archive entry.
+  # unrelated spec:close cannot red this.
+  #
+  # A NEW ARCHIVE ENTRY CAN, and one did — see the amendment below, eight lines
+  # down, which this comment used to contradict. What actually bounds this arm
+  # is the PAYLOAD limit, plus a disposition pinned by name for whichever side
+  # of the argv limit the corpus lands on. The corpus is free to grow; what is
+  # not free to change is that an argv overflow is refused by its own name and
+  # still passes on stdin.
   tiered="$(review_compose_payload "$PLUGIN_DIR/templates/prompts/review.md" "$spec" \
     --inline .speccraft/guardrails.md .speccraft/index.md \
     --reference .speccraft/architecture.md .speccraft/conventions.md \
@@ -1515,10 +1532,66 @@ largest_archived_spec() {
   full="$(review_full_paste_bytes "$PLUGIN_DIR/templates/prompts/review.md" "$spec" \
     .speccraft/guardrails.md .speccraft/index.md \
     .speccraft/architecture.md .speccraft/conventions.md)"
-  [ "$tiered" -le "$REVIEW_MAX_ARGV_BYTES_DEFAULT" ] || {
-    echo "live tiered composition is $tiered bytes, over the argv limit (spec: $spec)"; return 1; }
+  # AMENDED by spec 0054. This asserted `-le REVIEW_MAX_ARGV_BYTES_DEFAULT`, and
+  # the comment above claimed a new archive entry could not red it. A new
+  # archive entry did: 0054's own spec.md is 85,338 B, more than double the
+  # previous largest, so the tiered composition for the largest archived spec is
+  # now ~104 KB — over the 65,536 argv limit and under the 262,144 payload one.
+  #
+  # The DESIGN is intact and the empirical claim was not. Tiering never promised
+  # that every spec fits argv; it promised the payload is bounded and an
+  # over-budget agent is refused BEFORE dispatch with a reason naming the limit
+  # that bit. So the invariant asserted here is the payload bound, and the arm
+  # that makes an argv overflow SAFE is now pinned too — it was the one part of
+  # 0052's design this corpus arm never exercised.
+  [ "$tiered" -le "$REVIEW_MAX_PAYLOAD_BYTES_DEFAULT" ] || {
+    echo "live tiered composition is $tiered bytes, over the PAYLOAD limit (spec: $spec)"; return 1; }
+  # THE BRANCH AND THE ASSERTION INSIDE IT NOW READ THE SAME LIMIT.
+  # `review_budget_check` resolves the EFFECTIVE argv limit, so a branch taken
+  # on the compiled default disagrees with the check it guards the moment
+  # `REVIEW_MAX_ARGV_BYTES` is exported above the corpus size: the branch says
+  # "over argv" while the check says `ok`, so the row demands
+  # `refuse:argv-limit` and is handed `ok`. Same class as spec 0051's T6, which
+  # depended on ambient state and failed at close having passed throughout
+  # implementation. One variable, consulted everywhere the limit is needed.
+  local argv_limit argv_disp
+  argv_limit="$(review_effective_limit argv)"
+
+  # `REVIEW_MAX_PAYLOAD_BYTES` is raised for the duration of the branch because
+  # `review_budget_check` tests the payload limit FIRST for EVERY mode, `argv`
+  # included: with a low payload limit in the environment it answers
+  # `refuse:payload-limit` for an argv query too. That would MASK the argv
+  # disposition this block exists to pin — failing the over-argv sub-case and
+  # passing the under-argv one, both for a reason that has nothing to do with
+  # argv. The override is derived from the measured size, so it cannot drift
+  # below the corpus it has to clear.
+  export REVIEW_MAX_PAYLOAD_BYTES=$((tiered * 4))
+  if [ "$tiered" -gt "$argv_limit" ]; then
+    argv_disp="$(review_budget_check "$tiered" argv)"
+    [ "$argv_disp" = "refuse:argv-limit" ] || {
+      echo "tiered is $tiered bytes, over the effective argv limit $argv_limit, yet the budget answered '$argv_disp' instead of refusing by name"; return 1; }
+    [ "$(review_budget_check "$tiered" stdin)" = "ok" ] || {
+      echo "an over-argv payload must still pass on stdin"; return 1; }
+  else
+    # Pinned too, and it was not before: an under-argv corpus asserted NOTHING
+    # here, so the one disposition a shrinking archive can produce was the one
+    # disposition unguarded.
+    argv_disp="$(review_budget_check "$tiered" argv)"
+    [ "$argv_disp" = "ok" ] || {
+      echo "tiered is $tiered bytes, within the effective argv limit $argv_limit, yet the budget answered '$argv_disp'"; return 1; }
+  fi
+  unset REVIEW_MAX_PAYLOAD_BYTES
   # The reported bug, reproduced as an assertion: a full paste from THIS repo is
   # already several times the claude-p argv limit.
+  #
+  # DELIBERATELY the compiled default, not `$argv_limit`, and the two are not
+  # interchangeable. The disposition above is about what the code decides AT
+  # RUNTIME, so it must read the limit actually in force. This is a claim about
+  # the product — that the bug 0052 exists to fix is real against the limit
+  # speccraft SHIPS — and an operator who exports a larger one has not made it
+  # less real. Reading the effective limit here lets an env var falsify a
+  # statement about the default: tried, and `REVIEW_MAX_ARGV_BYTES=200000`
+  # red-ed this line at 298,250 B of full paste for no product reason at all.
   [ "$full" -gt $((REVIEW_MAX_ARGV_BYTES_DEFAULT * 2)) ] || {
     echo "full paste is only $full bytes — this corpus no longer demonstrates the bug"; return 1; }
   [ "$full" -ge $((tiered * 2)) ] || {
@@ -1671,7 +1744,15 @@ TOML
   # dispatch line is broken for it on a fresh /speccraft:init.
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    [ "$(review_agent_field "$t" "$name" mode)" = "acp" ] && continue
+    # Only `cli` entries dispatch BY COMMAND. Spec 0052 wrote this exception as
+    # `= "acp"`, which was the complete set of command-less modes at the time;
+    # spec 0054 adds `codex-plugin` (the companion takes the job) and
+    # `subagent` (the orchestrating session launches it), and the loader
+    # REFUSES a `cmd` on either. Narrowed to `!= "cli"` so the row states its
+    # own intent instead of enumerating the exceptions of the day — strictly
+    # more precise, and it keeps biting for every entry that does dispatch by
+    # command. See the note at spec 0054's plan step 63.
+    [ "$(review_agent_mode "$t" "$name")" = "cli" ] || continue
     cmd="$(review_agent_cmd "$t" "$name")"
     [ -n "$cmd" ] || { echo "agent '$name' yields no command"; return 1; }
     case "$cmd" in *'['*|*'"'*) echo "agent '$name' cmd is unparsed TOML: $cmd"; return 1 ;; esac
