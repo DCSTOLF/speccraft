@@ -1541,29 +1541,46 @@ count_calls() {
   [ "$status" -eq 0 ]
 }
 
+#
+# AC3b moved the OUTCOME LINE out of `review_codex_job_cancel` and into
+# `review_codex_cancel_unconfirmed`, which cannot emit it without quarantining
+# first. The two rows below therefore now drive the new owner.
+#
+# Their NAMES are kept byte-exact deliberately: spec 0054's archived
+# `specs/.archive/0054-review-dispatch-modes/tasks.md:55` pins both verbatim in
+# a `done:` predicate, and a CLOSED spec cannot be edited to follow a rename.
+# The names are the contract; the subject under them is free to move.
 @test "a cancel whose following status still reports the job active is codex-cancel-unconfirmed" {
   source "$LIB"
   codex_env
-  make_companion_root "$TEST_DIR/root" 1.0.6
+  local d
+  d="$(cancel_unconfirmed_fixture)"
   # AC6b, and round 2's confirmed broker defect: cancel reports success while
   # the turn keeps running. A reviewer that may still be running is never
   # reported as merely timed out.
   export STUB_CODEX_CANCEL_CONFIRMS=0
   export STUB_CODEX_STATUS_SEQUENCE='running'
 
+  # The DETECTOR still detects — this half stays with `job_cancel`.
   run review_codex_job_cancel "$TEST_DIR/root" task-99 "$FAKE_REPO"
   [ "$status" -ne 0 ]
+
+  # ...and the RECORD, with the quarantine it now promises, is the helper's.
+  run review_codex_cancel_unconfirmed "$d" task-99 "$TEST_DIR/root" "$FAKE_REPO"
+  [ "$status" -ne 0 ]
   assert_line 'failed codex-cancel-unconfirmed task-99'
+  [ -f "$d/quarantine" ]
 }
 
 @test "the job id appears in the codex-cancel-unconfirmed message" {
   source "$LIB"
   codex_env
-  make_companion_root "$TEST_DIR/root" 1.0.6
+  local d
+  d="$(cancel_unconfirmed_fixture)"
   export STUB_CODEX_CANCEL_CONFIRMS=0
   export STUB_CODEX_STATUS_SEQUENCE='running'
 
-  run review_codex_job_cancel "$TEST_DIR/root" task-needle-4242 "$FAKE_REPO"
+  run review_codex_cancel_unconfirmed "$d" task-needle-4242 "$TEST_DIR/root" "$FAKE_REPO"
   [ "$status" -ne 0 ]
   # Named so an operator can finish the job off by hand. A bare
   # "cancel unconfirmed" would leave them nothing to act on.
@@ -2546,4 +2563,122 @@ cancel_unconfirmed_fixture() {
   }
   # ...and the quorum layer must treat it as non-counting, like its siblings.
   [ "$(review_attestation_outcome "failed codex-quarantine-failed job-x" 2>/dev/null || true)" != "approve" ]
+}
+
+# ---------------------------------------------------------------------------
+# AC3b — ONE emitter of the cancel-unconfirmed line.
+#
+# The point is not tidiness. The line now PROMISES the operator that the
+# payload and output path are being kept. A second emitter that does not
+# quarantine makes that promise false in exactly the situation the operator
+# is relying on it, and no end-to-end row can distinguish the two emitters
+# from each other after the fact.
+# ---------------------------------------------------------------------------
+
+# cancel_emitter_count <dir> — how many EXECUTABLE lines under <dir> emit the
+# cancel-unconfirmed token.
+#
+# Counts `printf`/`echo` statements, NOT occurrences of the string. The literal
+# also lives in two table assignments (`REVIEW_FAILURE_REASONS` and
+# `REVIEW_QUARANTINE_OUTCOMES`) and in several doc comments, so an occurrence
+# count could never equal one — and worse, a target of one would be SATISFIED
+# BY A COMMENT ALONE with no `printf` anywhere in the tree.
+#
+# `grep -r` prints one `file:line:` record per match, so `wc -l` over the whole
+# recursive run is the total; `grep -c` would give a per-file count and summing
+# those needs arithmetic this repo cannot assume (`bc` is absent on the CI
+# image).
+#
+# Scoped to `*.sh`: a fenced example in a runbook is not a production emitter.
+# Verified at authoring time that no `.md` under `commands/` or `skills/` holds
+# an emitter-shaped line, so the scoping hides nothing today.
+cancel_emitter_count() {
+  grep -rE "^[[:space:]]*(printf|echo).*codex-cancel-unconfirmed" \
+    --include='*.sh' "$1" 2>/dev/null | wc -l | awk '{print $1}'
+}
+
+# mutant_commands_dir — a writable copy of every shell lib under commands/spec,
+# for the two control rows below. Copies rather than edits in place, because
+# these rows mutate the tree and must leave the checkout byte-identical.
+mutant_commands_dir() {
+  local mdir="$TEST_DIR/commands-mutant"
+  rm -rf "$mdir"
+  mkdir -p "$mdir/spec"
+  cp "$PLUGIN_DIR"/commands/spec/*.sh "$mdir/spec/"
+  printf '%s\n' "$mdir"
+}
+
+@test "exactly one production printf under commands/ emits the cancel-unconfirmed token" {
+  local n
+  n="$(cancel_emitter_count "$PLUGIN_DIR/commands")"
+  [ "$n" -eq 1 ] || {
+    echo "expected exactly 1 executable emitter of the cancel-unconfirmed token, found $n:" >&2
+    grep -rnE "^[[:space:]]*(printf|echo).*codex-cancel-unconfirmed" \
+      --include='*.sh' "$PLUGIN_DIR/commands" >&2
+    echo "the line promises the operator their paths are being kept; only the" >&2
+    echo "quarantining helper may make that promise." >&2
+    return 1
+  }
+}
+
+@test "the emitter count bites on a second printf added anywhere under commands/" {
+  local mdir base after
+  mdir="$(mutant_commands_dir)"
+  base="$(cancel_emitter_count "$mdir")"
+
+  # Added to a DIFFERENT file from the one under test, so the row above cannot
+  # pass by only ever looking at review-codex.lib.sh.
+  cat >> "$mdir/spec/review-round.lib.sh" <<'EOS'
+  printf 'failed codex-cancel-unconfirmed %s\n' "$job_id"
+EOS
+
+  after="$(cancel_emitter_count "$mdir")"
+  [ "$after" -eq $((base + 1)) ] || {
+    echo "a second emitter did not move the count: base=$base after=$after" >&2
+    echo "the counting expression is inert and the row above proves nothing." >&2
+    return 1
+  }
+}
+
+@test "rewording the comment does not change the emitter count" {
+  local mdir base after
+  mdir="$(mutant_commands_dir)"
+  base="$(cancel_emitter_count "$mdir")"
+
+  # The complement of the row above, and this repo's own recorded trap: a
+  # whole-file phrase grep is satisfied by the prose that EXPLAINS the code.
+  # The second line even contains the word `printf`, so a looser pattern that
+  # merely looked for `printf.*token` anywhere on the line would miscount it.
+  cat >> "$mdir/spec/review-round.lib.sh" <<'EOS'
+# A reworded note about the codex-cancel-unconfirmed outcome.
+# Historically this path did: printf 'failed codex-cancel-unconfirmed %s\n'
+EOS
+
+  after="$(cancel_emitter_count "$mdir")"
+  [ "$after" -eq "$base" ] || {
+    echo "prose changed the emitter count: base=$base after=$after" >&2
+    echo "the count must track executable emitters, not documentation." >&2
+    return 1
+  }
+}
+
+@test "review_codex_job_cancel is a pure predicate and prints nothing on the unconfirmed path" {
+  source "$LIB"
+  codex_env
+  make_companion_root "$TEST_DIR/root" 1.0.6
+  export STUB_CODEX_CANCEL_CONFIRMS=0
+  export STUB_CODEX_STATUS_SEQUENCE='running'
+
+  run review_codex_job_cancel "$TEST_DIR/root" task-silent "$FAKE_REPO"
+  # It still DETECTS the unconfirmed cancel...
+  [ "$status" -ne 0 ]
+  # ...but it does not RECORD it. Its own stderr is already suppressed on this
+  # path, so an empty `$output` under bats' merged streams is the whole claim:
+  # nothing on either stream. A detector that also records is a second emitter,
+  # and the quarantine the line promises is not in its reach.
+  [ -z "$output" ] || {
+    echo "review_codex_job_cancel must emit nothing on the unconfirmed path; got:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  }
 }
