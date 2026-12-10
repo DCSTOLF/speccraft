@@ -18,6 +18,10 @@ setup() {
   # under them. A guard that cannot see its subject is worse than no guard.
   CODEX_LIB="$PLUGIN_DIR/commands/spec/review-codex.lib.sh"
   STUB_NODE="$PLUGIN_DIR/tests/hooks/stubs/stub-node.sh"
+  # The cwd-KEYED sibling (T38). Two stubs, deliberately: STUB_NODE answers
+  # `status` from any directory, so it cannot reproduce the cwd-keyed failure
+  # at all, and a test that needs the failure must use this one.
+  CWD_KEYED_NODE="$PLUGIN_DIR/tests/hooks/stubs/cwd-keyed-node.sh"
   CODEX_FIX="$PLUGIN_DIR/tests/hooks/fixtures/review-dispatch/codex"
   export PATH="$PLUGIN_DIR/bin:$PATH"
   TEST_DIR="$(mktemp -d)"
@@ -1685,87 +1689,69 @@ plugin_root = \"$TEST_DIR/root\""
   export REVIEW_CODEX_LAST_ERR
 }
 
-# plant_cwd_keyed_node — a `node` stub that keys its job store by `--cwd`, the
-# way the real companion does.
+# plant_cwd_keyed_node — install the shared cwd-keyed `node` stub on PATH.
 #
-# The shared stub-node.sh is cwd-BLIND: it answers `status` for any job from
-# any directory, so it cannot fail the way the companion failed and cannot
-# distinguish the fix from the defect. This stub resolves a store from the
-# `--cwd` value, or — when the flag is ABSENT — from its own $PWD, which is
-# exactly the companion's rule. A job written under one store and queried under
-# another answers `No job found` on stderr with a non-zero status.
+# The stub BODY lives in `tests/hooks/stubs/cwd-keyed-node.sh`, next to the
+# cwd-blind `stub-node.sh`, and that file documents why both exist and what its
+# four knobs are. T38 moved it out of a heredoc here because three tasks (T5,
+# T15, T17) need the same stub, and a heredoc in one .bats file is reachable
+# from exactly one .bats file — so the second caller copies it and the two
+# drift, which is the spec-0054 drift class this spec keeps meeting.
 #
-# Knobs: STUB_CWD_STORE (store parent), STUB_CWD_STATUS (`completed` or
-# `running`), STUB_CWD_RESULT_FILE, STUB_CWD_ARGV_LOG.
+# `rm -f` FIRST and then `cp`: codex_env leaves a SYMLINK at this path pointing
+# at stub-node.sh in the working tree, and copying through that symlink would
+# overwrite a TRACKED file. `cp` rather than a symlink to the stub, so a test
+# that chmods or truncates its `node` cannot damage the shared copy either.
 plant_cwd_keyed_node() {
-  # rm FIRST: codex_env left a SYMLINK here pointing at the repo's shared
-  # stub-node.sh, and writing through a symlink would overwrite that file in
-  # the working tree.
   rm -f "$TEST_DIR/bin/node"
-  cat > "$TEST_DIR/bin/node" <<'SH'
-#!/usr/bin/env sh
-set -u
-[ -z "${STUB_CWD_ARGV_LOG:-}" ] || printf '%s\n' "$*" >>"$STUB_CWD_ARGV_LOG"
-case ${1:-} in
---version | -v)
-	printf 'v20.20.2\n'
-	exit 0
-	;;
-esac
-sub=${2:-help}
-
-# The store key: --cwd when given, else this process's own directory.
-cwd=$PWD
-prev=
-for a in "$@"; do
-	[ "$prev" = "--cwd" ] && cwd=$a
-	prev=$a
-done
-# The cwd is absolute, so nesting it under the parent yields a unique store
-# with no hashing and no non-POSIX tooling.
-store="${STUB_CWD_STORE:-/tmp/stub-cwd-store}$cwd"
-job=task-cwdkeyed-1
-
-no_job() {
-	printf 'No job found with id %s\n' "$job" >&2
-	exit 1
+  cp "$CWD_KEYED_NODE" "$TEST_DIR/bin/node"
+  chmod +x "$TEST_DIR/bin/node"
 }
 
-case $sub in
-setup)
-	printf '{ "ready": true, "nextSteps": [] }\n'
-	;;
-task)
-	mkdir -p "$store"
-	: >"$store/job"
-	printf '{ "jobId": "%s", "status": "queued" }\n' "$job"
-	;;
-status)
-	[ -f "$store/job" ] || no_job
-	st=${STUB_CWD_STATUS:-completed}
-	# A cancel that reached THIS store is what makes the job cancelled; a
-	# cancel that landed in another store leaves this one running, which is
-	# the codex-cancel-unconfirmed path.
-	[ -f "$store/cancelled" ] && st=cancelled
-	printf '{ "job": { "id": "%s", "status": "%s" } }\n' "$job" "$st"
-	;;
-result)
-	[ -f "$store/job" ] || no_job
-	cat -- "$STUB_CWD_RESULT_FILE"
-	;;
-cancel)
-	[ -f "$store/job" ] || no_job
-	: >"$store/cancelled"
-	printf '{ "job": { "id": "%s", "status": "cancelled" }, "cancelled": true }\n' "$job"
-	;;
-*)
-	printf 'cwd-keyed stub: unhandled subcommand %s\n' "$sub" >&2
-	exit 64
-	;;
-esac
-exit 0
-SH
-  chmod +x "$TEST_DIR/bin/node"
+@test "the extracted cwd-keyed stub exists, is executable, and is NOT the cwd-blind one" {
+  # The premise for every cwd_keyed_env row. After T38 the body is a file
+  # rather than a heredoc, so it can go missing, lose its +x bit, or — the
+  # failure that would be invisible — be pointed back at stub-node.sh by
+  # someone deduplicating "two nearly identical stubs". The last one is the
+  # dangerous direction: every row below would still pass, while testing
+  # nothing about cwd keying at all.
+  [ -f "$CWD_KEYED_NODE" ] || {
+    echo "the shared stub is missing: $CWD_KEYED_NODE" >&2
+    return 1
+  }
+  [ -x "$CWD_KEYED_NODE" ] || {
+    echo "$CWD_KEYED_NODE is not executable; it is dropped on PATH as \`node\`" >&2
+    return 1
+  }
+  [ "$CWD_KEYED_NODE" != "$STUB_NODE" ] || {
+    echo "the cwd-keyed and cwd-blind stubs resolve to the same path" >&2
+    return 1
+  }
+  # Asserted BEHAVIOURALLY, not by comparing bytes: the same job id is written
+  # under one cwd and queried under another, and the cwd-keyed stub must refuse
+  # while the cwd-blind one answers. A byte comparison would pass on two
+  # different cwd-blind files.
+  local store="$TEST_DIR/premise-store"
+  STUB_CWD_STORE="$store" "$CWD_KEYED_NODE" /x/codex-companion.mjs task --cwd /repo/a >/dev/null
+  run env STUB_CWD_STORE="$store" "$CWD_KEYED_NODE" /x/codex-companion.mjs status --cwd /repo/b
+  [ "$status" -ne 0 ] || {
+    echo "the stub answered status for a job in ANOTHER cwd's store, so it is cwd-BLIND:" >&2
+    echo "$output" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qF 'No job found' || {
+    echo "a foreign-cwd status must fail with the companion's own message; got:" >&2
+    echo "$output" >&2
+    return 1
+  }
+  # and the SAME cwd still works, so the refusal above is about the cwd and not
+  # about the stub being broken outright.
+  run env STUB_CWD_STORE="$store" "$CWD_KEYED_NODE" /x/codex-companion.mjs status --cwd /repo/a
+  [ "$status" -eq 0 ] || {
+    echo "the stub refused its OWN cwd's job, so the row above proves nothing:" >&2
+    echo "$output" >&2
+    return 1
+  }
 }
 
 # cwd_keyed_env <status> — the cwd-keyed stub wired up, with the job store and
