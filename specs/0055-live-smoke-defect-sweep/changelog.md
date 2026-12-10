@@ -1,7 +1,7 @@
 # Changelog — spec 0055, live-smoke defect sweep
 
-Status at time of writing: **implementation complete, close gate green, one
-operator-only task outstanding (T40.a).**
+Status: **complete.** Every task done, close gate green, and T40.a's live
+smoke run on a credentialed host 2026-12-10.
 
 ## What shipped
 
@@ -78,23 +78,64 @@ failure. The four real jobs were green and the next commit was green on all
 five. Recorded here because the distinction is not visible from the run's
 conclusion alone — only from the step count.
 
-## Outstanding — operator only
+## AC26a live observation (T40.a) — RUN 2026-12-10
 
-**T40.a, the live Codex smoke, has NOT been run.** It needs a credentialed host
-with the Codex plugin installed and authenticated, and it spends real Codex
-credits, so no agent may run it. The two `# skip` rows in the suite are exactly
-this, skipping with a stated reason rather than passing vacuously.
+The operator ran it on a credentialed host. Full result:
 
-⚠ Deliberately **not** transcribing a placeholder for it. T40's `done:`
-predicate greps this file for the literal phrase naming the AC26a observation,
-and the task's own note already concedes the predicate "proves the observations
-were *transcribed*, not that they occurred". Writing the phrase before the run
-would convert a knowingly weak predicate into a false one — which is the same
-false-attestation failure this whole spec exists to sweep. T40 therefore stays
-unticked and its predicate stays red until an operator runs
-`SPECCRAFT_LIVE_CODEX_SMOKE=1 bats tests/hooks/live-codex-smoke.bats` and pastes
-what it observed: a **non-terminal** status before the cancel, and
-**`cancelled`** after.
+```
+$ SPECCRAFT_LIVE_CODEX_SMOKE=1 bats tests/hooks/live-codex-smoke.bats
+ ✓ AC26 live codex-plugin plus subagent round (SPECCRAFT_LIVE_CODEX_SMOKE)
+ ✓ AC26a live cancellation smoke (SPECCRAFT_LIVE_CODEX_SMOKE)
+ ✓ live_launch derives its cwd from the workspace root, not a temp dir
+ ✓ the launch-cwd row rejects a /tmp cwd, so it is not vacuous
+ ✓ the AC26a body requires a non-terminal status before the cancel and cancelled after
+ ✓ every codex adapter call in this file matches the adapter's documented arity
+ ✓ each gated test skips with a message naming itself and the knob
+ ✓ the skip audit would notice a gated test that passed without the knob
+ ✓ CI does not set the live-smoke knob
+ ✓ the gated tests name the knob in their own titles
+ ✓ the nested-bats helper keeps bats' own installation variables
+
+11 tests, 0 failures
+```
+
+**Both gated rows RAN rather than skipped**, which is itself the first thing to
+check: in CI and on any uncredentialed host these two report `# skip` with a
+stated reason, so a green 11/11 with no skip line is the proof the knob took
+effect and the live companion was actually driven.
+
+**The two AC26a observations are established, and by construction rather than
+by trust.** The row is written so that it cannot pass without both:
+
+1. **Non-terminal before the cancel.** `live-codex-smoke.bats:208-215` reads the
+   status and calls `_review_codex_job_terminal` on it; a terminal value is a
+   **hard failure** carrying a re-run instruction, explicitly *not* a flake to
+   be retried past. This exists because `review_codex_job_cancel` returns 0 on
+   **any** terminal status, so a job that finished on its own a moment earlier
+   would otherwise have been recorded as a confirmed cancellation.
+2. **`cancelled` specifically after it.** `:232-239` asserts
+   `[ "$st_post" = "cancelled" ]` — not "some terminal status". This is the only
+   check in the suite that distinguishes a cancellation from a coincidence.
+
+And the pass is **not vacuous**: the sibling row *"the AC26a body requires a
+non-terminal status before the cancel and cancelled after"* (`:365`) also
+passed, and its whole job is to assert that those two checks are genuinely in
+the body. So the gated row's green plus the meta-row's green together establish
+the observations — neither alone would.
+
+AC26's own row passed too, covering the `codex-plugin` + `subagent` round
+end to end on the real companion.
+
+⚠ **What was NOT captured, stated rather than invented.** The row echoes three
+values to fd 3 — the job id, `pre-cancel status=<queued|running>` and
+`post-cancel status=cancelled (was …)` — and those lines are not in the output
+received, so the **literal** pre-cancel string and the **job id** are not
+transcribed here. The test's own closing reminder (`:241-242`) asks for the job
+id in this file. The ACs are satisfied without it, because the assertions above
+are what AC2 specifies; the job id is operational residue for tracing a turn in
+`/codex:status`, not part of the criterion. Recorded as missing instead of
+guessed, since a plausible-looking `queued` written here would be exactly the
+false attestation this spec exists to sweep.
 
 ## Divergences and lessons worth the next spec's time
 
