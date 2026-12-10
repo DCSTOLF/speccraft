@@ -231,8 +231,12 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
   - this is the **first bats row in the repo that reads a `specs/domains/` file at all**, which is why the drift could accumulate unnoticed — and is also why T44 below could be found.
   done: $ grep -qF '@test "spec-lifecycle.md no longer claims git diff HEAD is reproducible from HEAD"' tests/hooks/spec-review-code.bats && grep -qF '@test "the reproducibility-claim row bites when the old phrasing is restored"' tests/hooks/spec-review-code.bats && grep -qF 'specs/domains/spec-lifecycle.md' tests/hooks/spec-review-code.bats
 
-- [ ] T25 — GREEN: the corrected bullet names three things (AC6)
+- [x] T25 — GREEN: the corrected bullet names three things (AC6)
   - the **frozen artifact** is the reproducible record; a ref-based claim holds only for `<ref>...HEAD` with **both endpoints pinned to commits**; the artifact's **lifetime is the round**, because cleanup removes it.
+  - [x] T25.a — the false clause is replaced rather than deleted: the corrected sentence says *why* the recorded `HEAD` recovers nothing (`git diff HEAD` reads the **working tree**), so a reader who trusted the old claim learns the mechanism instead of just losing a sentence.
+  - [x] T25.b — the ref form is kept and **bounded**: reproducible from the refs only with both endpoints pinned to commits, a branch name named explicitly as the thing that moves.
+  - [x] T25.c — the artifact's lifetime is stated as the round, naming `review_round_cleanup` as what ends it, so "the reproducible record" cannot be read as "an archive you can re-open".
+  - green: **1164 ok / 0 not ok / 2 skip**; all 27 rows of `tests/hooks/spec-review-code.bats` green, Go suite green.
   done: $ test "$(grep -c 'exactly reproducible from the recorded' specs/domains/spec-lifecycle.md)" -eq 0 && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-code.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0
 
 - [x] T44 — RED: drift THIS SPEC introduced into the same domain file
@@ -243,8 +247,13 @@ adding a row to `spec-review-payload.bats` itself would break AC10's pin.
   - the premise row cross-checks the count a second way (`sort -u`) so a word-splitting bug in the helper cannot agree with itself, and refuses an unmapped numeral rather than passing on an empty `$want`.
   done: $ grep -qF '@test "spec-lifecycle.md states the CURRENT number of failure reasons"' tests/hooks/spec-review-code.bats && grep -qF '@test "spec-lifecycle.md lists every registered failure reason"' tests/hooks/spec-review-code.bats && grep -qF '@test "spec-lifecycle.md names cwd as a required field of a codex-plugin quarantine"' tests/hooks/spec-review-code.bats && grep -qF '@test "the registry-count helper agrees with the lib and is not hard-coded"' tests/hooks/spec-review-code.bats && test "$(grep -c 'REVIEW_FAILURE_REASONS' tests/hooks/spec-review-code.bats)" -ge 3
 
-- [ ] T45 — GREEN: the domain paragraph agrees with the registry again
+- [x] T45 — GREEN: the domain paragraph agrees with the registry again
   - say "thirteen", add `codex-quarantine-failed` to the list in alphabetical position, and name the job-store `cwd` beside the root as a required field of a `codex-plugin` block.
+  - [x] T45.a — "thirteen", attributed to *"spec 0054's phases and spec 0055's"* rather than silently re-dated, so the paragraph records that the registry grew after the registry was introduced.
+  - [x] T45.b — `codex-quarantine-failed` inserted in **alphabetical position**, matching the order `REVIEW_FAILURE_REASONS` itself keeps.
+  - [x] T45.c — the job-store `cwd` named as required **with its reason**: the companion addresses jobs by git workspace root, so a probe from elsewhere answers `No job found`, which is indistinguishable from "still running" and resolves to RETENTION — a block recording root but not cwd is retained forever, silently, because retention is the safe direction. (Recorded separately as `codex-job-store-is-cwd-keyed`.)
+  - the derived count is proven to BITE, not merely to hold: registering a fourteenth reason in the lib reds both the numeral row and the list row, the latter naming the unlisted token. Restoring the lib returns both to green.
+  - green: **1164 ok / 0 not ok / 2 skip**.
   done: $ o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-code.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && grep -qF 'thirteen `failed <reason>` tokens' specs/domains/spec-lifecycle.md && grep -qF 'codex-quarantine-failed' specs/domains/spec-lifecycle.md && grep -qF 'job-store `cwd`' specs/domains/spec-lifecycle.md
 
 ## AC7 — every hook command is space-safe
