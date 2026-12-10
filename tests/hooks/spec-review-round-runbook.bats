@@ -1084,3 +1084,181 @@ echo "$NOWHERE_SET"'
     return 1
   }
 }
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC3b — on `codex-quarantine-failed` the round must NOT delete the
+# round dir itself.
+#
+# The fast danger was never the sweep. `review_round_cleanup`'s only liveness
+# gates are `review_round_quarantined` — and after a FAILED quarantine write
+# there is no file, so no refusal — and `review_round_all_terminal`, which
+# loops exclusively over `review_subagent_active_list` (`find … -name
+# '*.subagent'`). A Codex job writes no such stamp, so that list is empty and
+# the function returns 0 by its own documented "no launch records ⇒ terminal"
+# rule. The runbook's end-of-round cleanup then `rm -rf`s the dir IN THE SAME
+# SESSION, under a job that by the token's own definition may still be running.
+#
+# This is guaranteeable where a survival promise after a failed write was not,
+# and for a precise reason: it needs NO second write to the location whose
+# write just failed — only that an existing `rm -rf` not be reached.
+#
+# These rows EXECUTE the runbook's own fence rather than grepping it. A grep
+# would pass on a fence that mentions the token in a comment and deletes the
+# dir anyway.
+# ---------------------------------------------------------------------------
+
+# cleanup_fence — the runbook's end-of-round cleanup block, extracted verbatim.
+# Exactly one fenced block in the runbook calls review_round_cleanup, which is
+# what makes "the" fence well defined; if a second ever appears this helper
+# returns the first and the rows below would silently test the wrong one, so it
+# refuses instead.
+cleanup_fence() {
+  local n
+  n="$(awk '/^```bash$/ { inb = 1; buf = ""; next }
+            /^```$/      { if (inb && buf ~ /review_round_cleanup/) c++; inb = 0; buf = ""; next }
+            inb          { buf = buf $0 "\n" }
+            END          { print c + 0 }' "$RUNBOOK")"
+  [ "$n" -eq 1 ] || {
+    echo "expected exactly 1 fenced block calling review_round_cleanup, found $n" >&2
+    return 1
+  }
+  awk '/^```bash$/ { inb = 1; buf = ""; next }
+       /^```$/      { if (inb && buf ~ /review_round_cleanup/) { printf "%s", buf; exit } inb = 0; buf = ""; next }
+       inb          { buf = buf $0 "\n" }' "$RUNBOOK"
+}
+
+# fence_repo — a repo root with a live round dir holding a payload and an
+# agent out file, plus an outcomes file. Echoes the round dir.
+fence_repo() {
+  mkdir -p "$TEST_DIR/repo/.speccraft"
+  ( cd "$TEST_DIR/repo" \
+    && . "$PLUGIN_DIR/commands/spec/review.lib.sh" \
+    && d="$(review_round_dir_create spec 0055 600)" \
+    && printf 'payload bytes\n' > "$d/codex.payload" \
+    && printf 'partial output\n' > "$d/codex.out" \
+    && printf '%s\n' "$d" )
+}
+
+# run_fence <round-dir> <outcomes-file> [<sed-expr>] — execute the runbook's
+# cleanup fence, optionally mutated. Runs it under the libs' own
+# `set -euo pipefail`, which is what production does.
+run_fence() {
+  local dir="$1" outcomes="$2" expr="${3:-}" script="$TEST_DIR/fence.sh"
+  {
+    printf '. "%s/commands/spec/review.lib.sh"\n' "$PLUGIN_DIR"
+    if [ -n "$expr" ]; then
+      cleanup_fence | sed "$expr"
+    else
+      cleanup_fence
+    fi
+  } > "$script"
+  ( cd "$TEST_DIR/repo" \
+    && ROUND_DIR="$dir" OUTCOMES="$outcomes" bash "$script" 2>&1 ) || true
+}
+
+@test "on codex-quarantine-failed the runbook skips review_round_cleanup for that round dir" {
+  local d out outcomes
+  d="$(fence_repo)"
+  outcomes="$d/outcomes.txt"
+  printf 'codex failed codex-quarantine-failed task-abc\n' > "$outcomes"
+
+  out="$(run_fence "$d" "$outcomes")"
+  [ -d "$d" ] || {
+    echo "the round dir was DELETED after a failed quarantine write:" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  }
+  # ...and it says so, rather than retaining silently. An operator who is not
+  # told will not know there is anything to finish by hand.
+  printf '%s\n' "$out" | grep -qiE 'retain|kept|not deleted' || {
+    echo "the round reported nothing about retaining the dir; got:" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  }
+}
+
+@test "verdict synthesis and the quorum computation still run, with that agent non-counting" {
+  . "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  local outcomes="$TEST_DIR/outcomes.txt"
+  printf 'claude approve\n' > "$outcomes"
+  printf 'codex failed codex-quarantine-failed task-abc\n' >> "$outcomes"
+
+  # NON-COUNTING, not fatal. The round still computes a quorum; the failed
+  # agent simply does not contribute an approval. Skipping the computation
+  # entirely would turn one agent's write failure into a dead round.
+  review_approval_quorum_met 1 "$outcomes" || {
+    echo "quorum 1 should be met by the one real approval" >&2
+    return 1
+  }
+  if review_approval_quorum_met 2 "$outcomes"; then
+    echo "quorum 2 was met, so the quarantine-failed line counted as an approval" >&2
+    return 1
+  fi
+  # And the runbook must not have moved the retention check ahead of finalize:
+  # the dir is needed until the durable writes are done.
+  local fin ret
+  fin="$(grep -n 'review_finalize_round' "$RUNBOOK" | head -1 | cut -d: -f1)"
+  ret="$(grep -n 'codex-quarantine-failed' "$RUNBOOK" | head -1 | cut -d: -f1)"
+  [ -n "$fin" ] && [ -n "$ret" ] || {
+    echo "could not locate finalize ($fin) or the retention branch ($ret)" >&2
+    return 1
+  }
+  [ "$ret" -gt "$fin" ] || {
+    echo "the retention branch (line $ret) precedes finalize (line $fin);" >&2
+    echo "the round dir is still needed for the durable writes" >&2
+    return 1
+  }
+}
+
+@test "the payload and the agent out file are still present after the round ENDS" {
+  local d outcomes
+  d="$(fence_repo)"
+  outcomes="$d/outcomes.txt"
+  printf 'codex failed codex-quarantine-failed task-abc\n' > "$outcomes"
+
+  run_fence "$d" "$outcomes" >/dev/null
+
+  # Both halves. The payload is what the reviewer was asked; `$agent.out` is
+  # whatever it managed to write. An operator finishing the turn by hand needs
+  # the pair, and review.md:155 redirects dispatch stdout into the second.
+  [ -f "$d/codex.payload" ] || {
+    echo "the payload is gone" >&2
+    return 1
+  }
+  [ -f "$d/codex.out" ] || {
+    echo "the agent out file is gone" >&2
+    return 1
+  }
+}
+
+@test "restoring the unconditional review_round_cleanup deletes the payload" {
+  local d outcomes
+  d="$(fence_repo)"
+  outcomes="$d/outcomes.txt"
+  printf 'codex failed codex-quarantine-failed task-abc\n' > "$outcomes"
+
+  # Neuter the new guard's condition, which restores the pre-AC3b fence: the
+  # only gates left are all_terminal (0 — a Codex job leaves no *.subagent
+  # stamp, so the list is empty and the "no launch records" rule applies) and
+  # quarantined (no file — the write FAILED, that is the premise).
+  local plain mutated
+  plain="$(cleanup_fence)"
+  mutated="$(cleanup_fence | sed 's/^if grep -q.*$/if false; then/')"
+  [ "$plain" != "$mutated" ] || {
+    echo "the mutation changed nothing — there is no guard condition to neuter," >&2
+    echo "so this row cannot demonstrate what the guard buys:" >&2
+    printf '%s\n' "$plain" >&2
+    return 1
+  }
+
+  run_fence "$d" "$outcomes" 's/^if grep -q.*$/if false; then/' >/dev/null
+  if [ -d "$d" ]; then
+    echo "the unconditional fence did not delete the dir, so the guard above" >&2
+    echo "is not what is keeping it:" >&2
+    return 1
+  fi
+  [ ! -f "$d/codex.payload" ] || {
+    echo "the payload survived a deleted dir, which should be impossible" >&2
+    return 1
+  }
+}
