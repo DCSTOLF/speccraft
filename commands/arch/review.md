@@ -54,12 +54,19 @@ Steps:
    On that branch an existing `design/$ACTIVE/review.md` is left
    **byte-unchanged** and none is created where none existed; the report names
    every refusal and every verdict that WAS obtained. Only when the gate passes
-   do you **Write** `design/$ACTIVE/review.md` with the synthesized verdict,
-   and then:
+   do you **stage** the synthesized verdict and hand it over:
    ```bash
+   CANDIDATE="$ROUND_DIR/review.candidate.md"
+   # …`cross-reviewer` writes the synthesized review into $CANDIDATE…
    review_finalize_round "$DESIGN_DIR" "$QUORUM" "$OUTCOMES" design \
-     .speccraft/agents.toml "$AUTHORS"
+     .speccraft/agents.toml "$AUTHORS" "$CANDIDATE"
    ```
+   Do **not** **Write** `design/$ACTIVE/review.md` yourself. Finalize validates the
+   candidate's `## Reviewers` table BEFORE any durable write and is the only
+   writer; on a refusal the report carries `synthesis: refused <reason>`, the
+   prior `review.md` is byte-unchanged, nothing is promoted or stamped, and both
+   round predicates are unchanged — a malformed artifact is a publishing fault
+   and must not retroactively un-approve a round that approved.
    The `design` kind is what keeps this lane out of the spec lane's durable
    writes: no `review-snapshot.md` is promoted and no `reviewed_sha256:` is
    stamped, because a design has neither. The report's `status:` stays `draft`

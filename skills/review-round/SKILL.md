@@ -418,7 +418,8 @@ everything when more than one runs".
 their `touchedFiles` is per job, self-attested and attributable on its own.
 
 Then finalize for this `KIND`. The verdict document is written **only on a
-complete round** — gate it, write it, then finalize:
+complete round**, and it is **STAGED rather than written in place** — gate it,
+stage it, then let finalize validate and publish:
 
 ```bash
 if ! review_responses_complete "$OUTCOMES"; then
@@ -426,11 +427,31 @@ if ! review_responses_complete "$OUTCOMES"; then
     .speccraft/agents.toml "$AUTHORS"
   # INERT round: report every refusal and every verdict obtained, and stop.
 else
-  # …Write the synthesized review.md for this KIND (nothing, for `code`)…
+  CANDIDATE="$ROUND_DIR/review.candidate.md"
+  # …have `cross-reviewer` write the synthesized review into $CANDIDATE…
+  # For KIND = code there is NO candidate: pass six arguments, not seven.
   review_finalize_round "$DOC_DIR" "$QUORUM" "$OUTCOMES" "<KIND>" \
-    .speccraft/agents.toml "$AUTHORS"
+    .speccraft/agents.toml "$AUTHORS" "$CANDIDATE"
 fi
 ```
+
+**Do NOT write `$DOC_DIR/review.md` yourself.** `review_finalize_round` is the
+only writer, and the ordering is the point: it validates the candidate's
+`## Reviewers` table **before** any durable write. Writing the document first
+and finalizing second — which is what this runbook used to say — leaves a
+complete, quorum-met round able to advance `review-snapshot.md`, stamp a
+`reviewed_sha256` against the **prior** `review.md`, and promote `status` to
+`reviewed` with no valid artifact for the round at all. On a refusal the report
+carries `synthesis: refused <reason>`, both round predicates are **unchanged**
+(a malformed artifact is a publishing fault and must not retroactively
+un-approve an approving round), nothing durable is touched, and the call
+returns non-zero.
+
+`KIND = code` takes **six** arguments. It writes nothing durable, so there is
+no `review.md` to stage, no snapshot to promote and no status to advance —
+passing a seventh argument is a **named exit 2**, not a silent ignore, so a
+caller cannot believe a candidate was validated when there was nothing to
+validate.
 
 On the inert branch an existing `review.md` is left **byte-unchanged** and none
 is created where none existed, for every one of the four kinds. That matters

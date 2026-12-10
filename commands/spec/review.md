@@ -234,14 +234,23 @@ rather than re-deriving a per-command variant.
    Otherwise invoke the `cross-reviewer` subagent to synthesize the responses
    into a coherent `review.md` and an action recommendation.
 
-6. Write `specs/<active>/review.md`, then finalize the round. `review_finalize_round`
-   is the single place that promotes the snapshot and stamps the fingerprint, and
-   it re-checks the completeness gate itself, so a durable write cannot happen
-   behind this runbook's back:
+6. **STAGE** the synthesis, then finalize the round. `review_finalize_round`
+   is the single place that writes `review.md`, promotes the snapshot and stamps
+   the fingerprint, and it re-checks the completeness gate itself, so a durable
+   write cannot happen behind this runbook's back:
    ```bash
+   CANDIDATE="$ROUND_DIR/review.candidate.md"
+   # …`cross-reviewer` writes the synthesized review into $CANDIDATE…
    review_finalize_round "$SPEC_DIR" "$QUORUM" "$OUTCOMES" spec \
-     .speccraft/agents.toml "$AUTHORS"
+     .speccraft/agents.toml "$AUTHORS" "$CANDIDATE"
    ```
+   Do **not** write `specs/<active>/review.md` yourself. Finalize validates the
+   candidate's `## Reviewers` table BEFORE any durable write; on a refusal the
+   report carries `synthesis: refused <reason>`, `review.md` and
+   `review-snapshot.md` are byte-unchanged, no fingerprint is stamped, `status`
+   is not promoted, and both round predicates are unchanged — a malformed
+   artifact is a publishing fault and must not retroactively un-approve a round
+   that approved.
    On a complete round this promotes `review-snapshot.md` from `spec.md` and
    stamps exactly one `reviewed_sha256:` line via temp + rename — for ANY verdict
    including `changes-requested` (spec 0035 AC2). On any failure the prior

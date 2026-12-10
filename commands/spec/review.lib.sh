@@ -521,10 +521,95 @@ REVIEW_ROUND_KINDS="spec design brief code"
 # An unrecognised kind is exit 2 with the word named, NOT a fall-through to
 # `spec`: a typo'd kind must not earn the spec lane's durable writes against a
 # directory that is not a spec dir.
+# review_reviewers_table_valid <candidate> <outcomes> — `ok`, or one named
+# reason, on STDOUT. Returns 0 for both; only a caller error is non-zero.
+#
+# Same convention as `review_budget_check`: the verdict is DATA the caller
+# branches on, not an exit status. And `ok` is a PROCEED TOKEN — it must never
+# be written into an outcomes file. In spec 0054 a recorded `ok` hit the
+# unknown-token arm of `_review_outcome_kind` and aborted every successful
+# subagent round at its first predicate.
+#
+# Reasons: `reviewers-table-missing`, `reviewers-table-no-vendor-column`,
+# `reviewers-table-missing-agent <agent>`.
+#
+# WHY THIS IS ON THE WRITE PATH and not in a fixture test. The
+# `cross-reviewer` template already REQUIRED the `## Reviewers` table. The
+# agent omitted it anyway on spec 0055's own round 1 — and omitted it nowhere
+# else but the one place that counts. A row asserting the table over a sample
+# file passes while a live round still persists an incomplete artifact, which
+# is testing the thing that was never broken.
+review_reviewers_table_valid() {
+  local cand="${1:-}" out="${2:-}" section header agent outcome rest kind
+  [ -n "$cand" ] || { review_error "review_reviewers_table_valid: candidate path required"; return 2; }
+  [ -f "$cand" ] || { review_error "review_reviewers_table_valid: candidate not found: '$cand'"; return 2; }
+  [ -n "$out" ]  || { review_error "review_reviewers_table_valid: outcomes path required"; return 2; }
+  [ -f "$out" ]  || { review_error "review_reviewers_table_valid: outcomes not found: '$out'"; return 2; }
+
+  # The section is extracted by its COLUMN-0 heading and ends at the next
+  # `##`, so the checks below run against the table itself. A whole-file grep
+  # for `Vendor` would be satisfied by the word appearing anywhere — including
+  # in a sentence explaining that the vendor could not be determined.
+  section="$(awk '
+    /^##[[:space:]]+Reviewers/ { ins = 1; next }
+    ins && /^##[[:space:]]/    { exit }
+    ins                        { print }
+  ' "$cand")"
+  [ -n "$(printf '%s' "$section" | tr -d '[:space:]')" ] || {
+    printf 'reviewers-table-missing\n'
+    return 0
+  }
+
+  # The FIRST table row is the header. An empty section with the heading
+  # present is still a missing table, not a missing column.
+  header="$(printf '%s\n' "$section" | grep -E '^[[:space:]]*\|' | head -1)"
+  [ -n "$header" ] || { printf 'reviewers-table-missing\n'; return 0; }
+  printf '%s\n' "$header" | grep -qE '\|[[:space:]]*Vendor[[:space:]]*\|' || {
+    printf 'reviewers-table-no-vendor-column\n'
+    return 0
+  }
+
+  # Every agent that returned a VERDICT must be named. Non-verdicts are
+  # deliberately not required: a refusal or a timeout is reported in the
+  # round's own output, and demanding a table row for a reviewer that never
+  # answered would make an incomplete round unpublishable for the wrong reason.
+  while IFS=' ' read -r agent outcome rest || [ -n "$agent" ]; do
+    [ -n "$agent" ] || continue
+    kind="$(_review_outcome_kind "$outcome" 2>/dev/null)" || continue
+    [ "$kind" = verdict ] || continue
+    printf '%s\n' "$section" | grep -qE "^[[:space:]]*\\|[[:space:]]*${agent}[[:space:]]*\\|" || {
+      printf 'reviewers-table-missing-agent %s\n' "$agent"
+      return 0
+    }
+  done < "$out"
+
+  printf 'ok\n'
+}
+
+# _review_install_review <dest> <src> — publish a validated candidate.
+#
+# Same-dir temp + rename, so a reader never sees a half-written review.md and
+# the previous one survives a failed copy intact. `mktemp` in the destination
+# directory rather than a pid-named path: same filesystem is what makes the
+# rename atomic, and a pid-derived name is a coupling tests end up depending on.
+_review_install_review() {
+  local dest="${1:-}" src="${2:-}" dir tmp
+  [ -n "$dest" ] && [ -n "$src" ] || return 2
+  dir="$(dirname -- "$dest")"
+  tmp="$(mktemp "$dir/.review.XXXXXX")" || return 1
+  cat -- "$src" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
+}
+
 review_finalize_round() {
   local spec_dir="${1:-}" quorum="${2:-}" file="${3:-}" round_kind="${4:-spec}"
-  local toml="${5:-}" authors="${6:-}"
+  local toml="${5:-}" authors="${6:-}" staged="${7:-}"
   local complete=false quorum_met=false synthesis=skipped state=draft
+  # The publish outcome is carried rather than returned early, because the
+  # report must be emitted EITHER WAY: a malformed artifact is a publishing
+  # fault and must not change what the round decided, so an operator has to
+  # see the same quorum result a well-formed synthesis would have produced.
+  local publish_rc=0 token
   local rc fp agent outcome rest kind model
   [ -n "$spec_dir" ] || { review_error "review_finalize_round: spec dir required"; return 2; }
   _review_list_has "$round_kind" "$REVIEW_ROUND_KINDS" || {
@@ -532,6 +617,14 @@ review_finalize_round() {
     return 2
   }
   [ "$round_kind" != code ] || state="n/a"
+  # `code` writes nothing durable — no review.md, no snapshot, no status — so a
+  # staged synthesis has nothing to publish and nothing for the gate to
+  # protect. Refused BY NAME rather than ignored: silently accepting it would
+  # let a caller believe its candidate had been validated.
+  if [ -n "$staged" ] && [ "$round_kind" = code ]; then
+    review_error "review_finalize_round: round kind 'code' writes nothing durable, so a staged synthesis ('$staged') cannot be published; review-code reports on stdout only"
+    return 2
+  fi
 
   rc=0; review_responses_complete "$file" || rc=$?
   [ "$rc" -ne 2 ] || return 2
@@ -566,7 +659,34 @@ review_finalize_round() {
 
   if [ "$complete" = true ]; then
     synthesis=done
-    if [ "$round_kind" = spec ]; then
+    # VALIDATE BEFORE ANY DURABLE WRITE. This ordering is the whole of AC9b:
+    # the runbook used to write review.md and THEN call this function, which
+    # promotes the snapshot, stamps the fingerprint and — on a met quorum —
+    # promotes status. A validation that merely declined to write the candidate
+    # would leave a complete, quorum-met round free to advance the snapshot,
+    # stamp a fingerprint against the PRIOR review.md, and mark the spec
+    # `reviewed` with no valid artifact for the round at all.
+    if [ -n "$staged" ]; then
+      [ -f "$staged" ] || {
+        review_error "review_finalize_round: staged synthesis not found: '$staged'; nothing was written"
+        return 2
+      }
+      token="$(review_reviewers_table_valid "$staged" "$file")" || return 2
+      if [ "$token" != ok ]; then
+        # Reported as data on the `synthesis:` line, with the reason the
+        # validator named, so the operator learns WHAT is wrong with the
+        # artifact rather than only that something is.
+        synthesis="refused $token"
+        publish_rc=1
+        review_error "review_finalize_round: staged synthesis refused ($token); review.md, review-snapshot.md, the fingerprint and the status are all unchanged"
+      elif ! _review_install_review "$spec_dir/review.md" "$staged"; then
+        review_error "review_finalize_round: could not install the validated synthesis at $spec_dir/review.md; nothing else was written"
+        return 1
+      fi
+    fi
+    # Gated on the publish having succeeded, so a refusal reaches NONE of the
+    # three durable effects and leaves `state` at its initial value.
+    if [ "$publish_rc" -eq 0 ] && [ "$round_kind" = spec ]; then
       fp="$(speccraft-state review-snapshot write "$spec_dir")" || {
         review_error "review_finalize_round: review-snapshot write failed; review.md left unchanged"
         return 1
@@ -625,7 +745,9 @@ review_finalize_round() {
       printf 'no-verdict: %s %s%s\n' "$agent" "$outcome" "${rest:+ $rest}"
     fi
   done < "$file"
-  return 0
+  # Non-zero ONLY for a refused publish. Every three-to-six-argument caller
+  # still gets 0 on a round that finalized, so spec 0052's contract is intact.
+  return "$publish_rc"
 }
 
 # ---------------------------------------------------------------------------

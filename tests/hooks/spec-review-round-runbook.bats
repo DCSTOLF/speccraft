@@ -1430,3 +1430,329 @@ EOS
     return 1
   fi
 }
+
+# ---------------------------------------------------------------------------
+# Spec 0055 AC9a / AC9b — `review.md`'s `## Reviewers` table is guaranteed on
+# the PRODUCTION path, and a rejected synthesis stops the WHOLE publish
+# sequence rather than just the write.
+#
+# AC9a alone is not enough, and the reason is structural. The runbook writes
+# `review.md` and THEN calls `review_finalize_round`, which promotes
+# `review-snapshot.md`, stamps `reviewed_sha256` and — on a met quorum —
+# promotes `status` to `reviewed`. So a validation that merely declines to
+# write the candidate leaves a complete, quorum-met round free to advance the
+# snapshot, stamp a fingerprint against the PRIOR `review.md`, and mark the
+# spec `reviewed` with no valid artifact for the round at all.
+#
+# Hence: STAGE, validate, then publish. And the quorum calculation is
+# deliberately untouched — a malformed artifact is a PUBLISHING fault and must
+# not retroactively turn an approving round into a non-approving one.
+#
+# Why a fixture test would have proved nothing. The `cross-reviewer` template
+# ALREADY required the table. The agent omitted it anyway on this spec's own
+# round 1, and omitted it nowhere else but the one place that counts. A row
+# asserting the table over a sample file passes while a live round still
+# persists an incomplete artifact — testing the thing that was never broken.
+# ---------------------------------------------------------------------------
+
+# candidate <shape> — a staged synthesis in one of the shapes under test.
+# Echoes the path.
+candidate() {
+  local f="$TEST_DIR/review.candidate.md"
+  case "$1" in
+    well-formed)
+      {
+        printf '# Review\n\nNEW-SYNTHESIS-MARKER\n\n'
+        printf '## Reviewers\n\n'
+        printf '| Agent | Mode | Model | Vendor |\n'
+        printf '| --- | --- | --- | --- |\n'
+        printf '| codex | codex-plugin | gpt-5.4 | openai |\n'
+        printf '| claude-p | subagent | inherit | anthropic |\n'
+      } > "$f"
+      ;;
+    no-section)
+      # The exact shape `cross-reviewer` produced on round 1: a complete,
+      # plausible review with the whole section simply absent.
+      printf '# Review\n\nNEW-SYNTHESIS-MARKER\n\n## Findings\n\nnothing\n' > "$f"
+      ;;
+    no-vendor-column)
+      {
+        printf '# Review\n\nNEW-SYNTHESIS-MARKER\n\n'
+        printf '## Reviewers\n\n'
+        printf '| Agent | Mode | Model |\n'
+        printf '| --- | --- | --- |\n'
+        printf '| codex | codex-plugin | gpt-5.4 |\n'
+        printf '| claude-p | subagent | inherit |\n'
+      } > "$f"
+      ;;
+    missing-agent)
+      {
+        printf '# Review\n\nNEW-SYNTHESIS-MARKER\n\n'
+        printf '## Reviewers\n\n'
+        printf '| Agent | Mode | Model | Vendor |\n'
+        printf '| --- | --- | --- | --- |\n'
+        printf '| codex | codex-plugin | gpt-5.4 | openai |\n'
+      } > "$f"
+      ;;
+    *) echo "candidate: unknown shape '$1'" >&2; return 2 ;;
+  esac
+  printf '%s\n' "$f"
+}
+
+# two_approvals — a COMPLETE round that MEETS quorum. Both halves matter: the
+# refusal must happen on a round that would otherwise have published and
+# promoted, or it proves nothing about stopping the sequence.
+two_approvals() {
+  round_outcomes 'codex approve' 'claude-p approve'
+}
+
+@test "review_reviewers_table_valid is defined" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  command -v review_reviewers_table_valid >/dev/null 2>&1 || {
+    echo "review_reviewers_table_valid is not defined; every row below would be" >&2
+    echo "satisfied by 'command not found'" >&2
+    return 1
+  }
+}
+
+@test "a staged synthesis with no Reviewers section is refused and nothing is published" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate no-section)"
+  [ "$status" -ne 0 ] || {
+    echo "a malformed synthesis must make the publish return non-zero" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qxF 'synthesis: refused reviewers-table-missing' || {
+    echo "expected 'synthesis: refused reviewers-table-missing', got:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  }
+  # Not published: the prior review.md is still the prior one.
+  grep -qF 'PRIOR-REVIEW-MARKER' "$SPEC_DIR/review.md"
+  grep -qF 'NEW-SYNTHESIS-MARKER' "$SPEC_DIR/review.md" && {
+    echo "the malformed candidate was installed anyway" >&2
+    return 1
+  }
+  return 0
+}
+
+@test "a staged synthesis whose Reviewers table has no Vendor column is refused" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate no-vendor-column)"
+  [ "$status" -ne 0 ]
+  printf '%s\n' "$output" | grep -qxF 'synthesis: refused reviewers-table-no-vendor-column' || {
+    echo "expected the no-vendor-column reason by name, got:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  }
+  # The heading alone is not the guarantee — AC23's table is per-reviewer
+  # `Mode | Model | Vendor`, and a table without Vendor cannot say who agreed.
+  grep -qF 'PRIOR-REVIEW-MARKER' "$SPEC_DIR/review.md"
+}
+
+@test "a staged synthesis missing an agent that returned a verdict is refused by name" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate missing-agent)"
+  [ "$status" -ne 0 ]
+  # NAMED, so an operator is told which reviewer the artifact fails to describe
+  # rather than being handed a generic "malformed".
+  printf '%s\n' "$output" | grep -qxF 'synthesis: refused reviewers-table-missing-agent claude-p' || {
+    echo "expected the missing agent named, got:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  }
+}
+
+@test "a well-formed staged synthesis is installed and the round publishes normally" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate well-formed)"
+  [ "$status" -eq 0 ] || {
+    echo "a well-formed synthesis must publish; got status $status:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qxF 'synthesis: done'
+  printf '%s\n' "$output" | grep -qxF 'status: reviewed'
+  grep -qF 'NEW-SYNTHESIS-MARKER' "$SPEC_DIR/review.md" || {
+    echo "the validated candidate was not installed as review.md" >&2
+    return 1
+  }
+  # And the spec lane's two durable writes DID happen, so the refusal rows
+  # above are showing a difference rather than a path that never works.
+  grep -q 'review-snapshot' "$SEAM_LOG"
+  grep -q 'review-commit' "$SEAM_LOG"
+}
+
+@test "a refused synthesis leaves review.md and review-snapshot.md byte-identical" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  cp "$SPEC_DIR/review.md" "$TEST_DIR/review.before"
+  cp "$SPEC_DIR/review-snapshot.md" "$TEST_DIR/snapshot.before"
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate no-section)"
+  [ "$status" -ne 0 ]
+  # `cmp -s`, not a grep: the guarantee is BYTE identity, and a grep for a
+  # marker passes on a file that gained or lost everything around it.
+  cmp -s "$TEST_DIR/review.before" "$SPEC_DIR/review.md" || {
+    echo "review.md changed on a refused publish" >&2
+    diff "$TEST_DIR/review.before" "$SPEC_DIR/review.md" >&2 || true
+    return 1
+  }
+  cmp -s "$TEST_DIR/snapshot.before" "$SPEC_DIR/review-snapshot.md" || {
+    echo "review-snapshot.md was promoted on a refused publish" >&2
+    return 1
+  }
+  # Proven at the SEAM too, so "no fingerprint" is not merely the absence of a
+  # file the real binary might have declined to write for another reason.
+  run grep -c 'review-snapshot' "$SEAM_LOG"
+  [ "$output" = "0" ] || { echo "a snapshot write was attempted" >&2; return 1; }
+  run grep -c 'review-commit' "$SEAM_LOG"
+  [ "$output" = "0" ] || { echo "a fingerprint stamp was attempted" >&2; return 1; }
+}
+
+@test "a refused synthesis reports the same quorum result as a well-formed one" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  local refused good
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate no-section)"
+  refused="$(printf '%s\n' "$output" | grep -E '^(responses_complete|approval_quorum_met|verdict):')"
+
+  make_spec_dir_local
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate well-formed)"
+  good="$(printf '%s\n' "$output" | grep -E '^(responses_complete|approval_quorum_met|verdict):')"
+
+  # A publishing fault must not retroactively un-approve the round. If these
+  # differ, a malformed artifact has silently changed what the round DECIDED.
+  [ "$refused" = "$good" ] || {
+    echo "the quorum result differs between a refused and a well-formed publish" >&2
+    echo "--- refused ---" >&2; printf '%s\n' "$refused" >&2
+    echo "--- well-formed ---" >&2; printf '%s\n' "$good" >&2
+    return 1
+  }
+  printf '%s\n' "$refused" | grep -qxF 'approval_quorum_met: true' || {
+    echo "the shared fixture does not meet quorum, so this row compares two" >&2
+    echo "non-approving rounds and proves nothing" >&2
+    return 1
+  }
+}
+
+@test "a refused synthesis does not promote status to reviewed" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate no-section)"
+  printf '%s\n' "$output" | grep -qxF 'status: draft' || {
+    echo "a refused publish must leave status at draft; got:" >&2
+    printf '%s\n' "$output" | grep '^status:' >&2
+    return 1
+  }
+}
+
+@test "kind code with a staged synthesis is a named refusal, never a silent ignore" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_doc_dir
+  # review-code has no review.md, no snapshot and no status, so there is
+  # nothing for the staging gate to protect. Accepting and ignoring a candidate
+  # would let a caller believe it had been validated.
+  run review_finalize_round "$DOC_DIR" 1 "$(two_approvals)" code \
+    "" "" "$(candidate well-formed)"
+  [ "$status" -eq 2 ] || {
+    echo "expected exit 2 for a code round handed a staged synthesis, got $status" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  }
+  printf '%s\n' "$output" | grep -qi 'code' || {
+    echo "the refusal does not name the kind:" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  }
+}
+
+@test "the table validator emits ok as a proceed token, which is never a recordable outcome" {
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  local tok
+  tok="$(review_reviewers_table_valid "$(candidate well-formed)" "$(two_approvals)")"
+  [ "$tok" = "ok" ] || { echo "expected 'ok', got '$tok'" >&2; return 1; }
+  # `ok` is NOT a failure reason and must never be written into an outcomes
+  # file: in spec 0054 a recorded `ok` hit the unknown-token arm and aborted
+  # every successful subagent round at its first predicate.
+  review_failure_reason_known ok && {
+    echo "'ok' is registered as a failure reason, so recording it would look legal" >&2
+    return 1
+  }
+  return 0
+}
+
+@test "each of the four review commands passes a staged synthesis rather than writing review.md directly" {
+  # The ONLY thing standing between AC9b and spec 0054's "shipped dead"
+  # failure, where a capability switched on by new arguments shipped unused
+  # past nine review rounds because not one call site passed them.
+  local f n=0 missing=""
+  for f in review.md ../arch/review.md ../pm/review.md; do
+    local p="$PLUGIN_DIR/commands/spec/$f"
+    [ -f "$p" ] || { echo "missing command body: $p" >&2; return 1; }
+    n=$((n + 1))
+    grep -qF 'review.candidate.md' "$p" || missing="$missing $f"
+  done
+  [ "$n" -eq 3 ] || { echo "expected 3 publishing commands, saw $n" >&2; return 1; }
+  [ -z "$missing" ] || {
+    echo "these commands do not stage a candidate:$missing" >&2
+    return 1
+  }
+  # review-code is the fourth and is OUT of reach by the AC's own words: no
+  # review.md, no snapshot, no status. It must NOT stage one.
+  grep -qF 'review.candidate.md' "$PLUGIN_DIR/commands/spec/review-code.md" && {
+    echo "review-code stages a candidate, but it writes nothing durable" >&2
+    return 1
+  }
+  # And the runbook must stage it too, or three of the four commands follow a
+  # runbook that still writes review.md itself — the 0054 drift class.
+  grep -qF 'review.candidate.md' "$RUNBOOK" || {
+    echo "the shared runbook does not stage a candidate" >&2
+    return 1
+  }
+  return 0
+}
+
+@test "removing the table validation lets the omitted-section case through" {
+  # The negative, RUN rather than asserted: with the validator stubbed to
+  # approve everything, the malformed candidate publishes. Without this, a
+  # validator that happened to refuse for an unrelated reason would look right.
+  source "$PLUGIN_DIR/commands/spec/review.lib.sh"
+  install_state_seam
+  make_spec_dir_local
+  review_reviewers_table_valid() { printf 'ok\n'; }
+  run review_finalize_round "$SPEC_DIR" 1 "$(two_approvals)" spec \
+    "" "" "$(candidate no-section)"
+  [ "$status" -eq 0 ] || {
+    echo "with validation removed the malformed candidate should publish," >&2
+    echo "so the refusal above is attributable to the validator and nothing else" >&2
+    printf '%s\n' "$output" >&2
+    return 1
+  }
+  grep -qF 'NEW-SYNTHESIS-MARKER' "$SPEC_DIR/review.md" || {
+    echo "the unvalidated candidate was still not installed, so the install" >&2
+    echo "path and the validation are not independent and this control is weak" >&2
+    return 1
+  }
+}
