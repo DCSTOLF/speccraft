@@ -1501,7 +1501,7 @@ largest_archived_spec() {
     echo "compression ratio eroded: tiered=$tiered full=$full (want full >= 2x tiered)"; return 1; }
 }
 
-@test "the live .speccraft plus the largest archived spec composes under the argv limit while a full paste exceeds it by more than 2x" {
+@test "the live .speccraft plus the largest archived spec composes under the payload limit while a full paste exceeds the argv limit by more than 2x" {
   local archive="$PLUGIN_DIR/specs/.archive" spec tiered full
   # A fresh clone or a shallow CI checkout has no archive. SKIP with a stated
   # reason rather than failing or — worse — passing vacuously.

@@ -214,21 +214,52 @@ live_arm_block() {
 # ---------------------------------------------------------------------------
 
 @test "the test-name row bites when the old argv name is restored" {
-  local arm t_old
+  local arm t_old base differing names
   arm="$(arm_copy)"
   t_old='@test "the live .speccraft plus the largest archived spec composes under the argv limit while a full paste exceeds it by more than 2x" {'
-  # Restore the old name in the copy and confirm the AC9 gate — exactly one
-  # name differing from 19317e5 — stops holding. Without this, the rename
-  # could be reverted and T23's predicate would still pass.
-  printf '%s\n}\n' "$t_old" >> "$arm"
-  local base differing
+
+  # A genuine REVERT of the rename, not an append.
+  #
+  # ⚠ The first draft APPENDED `$t_old` to the copy. The old name is IN the
+  # 19317e5 baseline, so appending it moves the differing count by exactly
+  # zero — and the row passed only because the rename had not landed yet
+  # (0 != 1 held for a reason that had nothing to do with the injection). The
+  # instant T23 renamed the title the count became 1 and this row failed,
+  # which is the only reason the flaw was found. Same shape as the AC4 control
+  # one row up: an injection that does not change what it claims to change.
+  #
+  # The line is located by a fragment of the title rather than by either full
+  # name, so this row does not have to be edited every time the title is
+  # reworded, and a repo-wide search for the shipped name does not hit here.
+  awk -v old="$t_old" '
+    !ins && /^@test .*largest archived spec composes under the/ { print old; ins = 1; next }
+    { print }
+    END { if (!ins) exit 3 }
+  ' "$arm" > "$arm.rev" || {
+    echo "the live-corpus @test line was not found, so nothing was reverted" >&2
+    return 1
+  }
+  mv "$arm.rev" "$arm"
+
+  # A replacement, so the name COUNT must be untouched — proof the awk
+  # substituted rather than dropped or duplicated the line.
+  names="$(grep -c '^@test ' "$arm")"
+  [ "$names" -eq 120 ] || {
+    echo "the revert changed the @test count to $names; it must substitute in place" >&2
+    return 1
+  }
+
   base="$TEST_DIR/base-names.txt"
   git -C "$PLUGIN_DIR" show 19317e5:tests/hooks/spec-review-payload.bats \
     | grep '^@test' > "$base"
   differing="$(grep '^@test' "$arm" | grep -Fxv -f "$base" | wc -l | tr -d ' ')"
-  [ "$differing" -ne 1 ] || {
-    echo "restoring the old name left exactly 1 differing name, so the AC9" >&2
-    echo "gate cannot tell the rename from its own reversal" >&2
+  # A true revert restores the baseline EXACTLY. Asserting 0 rather than merely
+  # "not 1" also proves the baseline comparison itself discriminates, which a
+  # negated count cannot.
+  [ "$differing" -eq 0 ] || {
+    echo "reverting the rename left $differing name(s) differing from 19317e5," >&2
+    echo "so the AC9 gate cannot tell the rename from its own reversal" >&2
+    grep '^@test' "$arm" | grep -Fxv -f "$base" >&2
     return 1
   }
 }
