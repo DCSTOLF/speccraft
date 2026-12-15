@@ -1743,8 +1743,44 @@ review_validate_reference_access() {
       return 1
     }
   fi
-  if printf '%s\n' "$parsed" | grep -q '^FAIL-PATH '; then
-    review_error "review: the reviewer reported it could not read a reference file"
+  # SCOPED to the expected reference set, and that scoping is the whole point.
+  # The arm used to fire on the PRESENCE of any `reference_access_failures`
+  # entry without asking WHICH path failed — so a reviewer reporting a failure
+  # for something that is not one of our references had its entire verdict
+  # discarded as `invalid:read-failure`.
+  #
+  # Spec 0056's review round 1 is the evidence: `claude-p`, dispatched in `cli`
+  # mode, reported it was given no payload FILE — which is correct, and is this
+  # validator's own contract (the payload-digest arm above is scoped to
+  # `subagent` precisely because a cli/acp reviewer is handed the bytes on the
+  # transport and has no file to open). Its two reference digests were
+  # byte-exact. The verdict was thrown away anyway, which made the round INERT:
+  # `responses_complete` false, no `review.md`, no promotion, and it would have
+  # recurred every round. A reviewer was punished for answering honestly, and
+  # the failure was indistinguishable from a reviewer that read nothing.
+  #
+  # This opens no hole. A reference the reviewer genuinely could not read is
+  # also absent from `reference_access`, and the pairing arms below reject that
+  # as `invalid:missing-path` — so the honest-failure case is still caught, by
+  # the arm that was always the right one for it.
+  local badref
+  badref="$(printf '%s\n' "$parsed" | LC_ALL=C awk -v ef="$expected" '
+    BEGIN {
+      while ((getline l < ef) > 0) {
+        sub(/^[^ \t]+[ \t]+/, "", l)        # strip the digest, keep the path verbatim
+        if (l != "") want[l] = 1
+      }
+    }
+    $1 == "FAIL-PATH" {
+      # substr, not `$1=""`: assigning a field rebuilds $0 with OFS and would
+      # collapse consecutive spaces in a path, while the expected-digests parse
+      # above keeps the path verbatim. Two parsers of the same path must agree.
+      p = substr($0, index($0, " ") + 1)
+      if (p in want) { print p; exit }
+    }
+  ')"
+  if [ -n "$badref" ]; then
+    review_error "review: the reviewer reported it could not read the reference file '$badref'"
     printf 'invalid:read-failure\n'; return 1
   fi
 

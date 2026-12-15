@@ -378,6 +378,49 @@ mkexpected() {
   return 0
 }
 
+@test "a reported failure for a path OUTSIDE the expected reference set does not reject the verdict" {
+  source "$LIB"
+  mkexpected
+  # Captured from spec 0056's own review round 1. `claude-p`, dispatched in
+  # `cli` mode, honestly reported that it was handed no payload FILE — which is
+  # correct, and is this validator's OWN contract: the payload-digest arm is
+  # scoped to `subagent` precisely because a cli/acp reviewer receives the bytes
+  # on a transport speccraft controls and has no file to open. Its reference
+  # digest was byte-exact. The pre-fix read-failure arm fired on the PRESENCE of
+  # any `reference_access_failures` entry without ever asking WHICH path failed,
+  # so the whole verdict was discarded and the round went INERT —
+  # `responses_complete` false, no review.md, no promotion — and it would have
+  # recurred every round. A reviewer was punished for answering honestly.
+  printf 'verdict: approve\nreference_access:\n  - path: ".speccraft/architecture.md"\n    sha256: "aaaa"\nreference_access_failures:\n  - path: "<payload file>"\n    reason: "No payload file path was supplied in the prompt."\n' \
+    > "$TEST_DIR/resp.out"
+
+  run review_validate_reference_access "$TEST_DIR/resp.out" "$TEST_DIR/digests.txt" cli
+  [ "$status" -eq 0 ] || {
+    echo "a failure for a non-reference path must not invalidate the verdict; got: $output" >&2
+    return 1
+  }
+  [ "$(printf '%s\n' "$output" | tail -1)" = "ok" ]
+}
+
+@test "a reported failure for a path INSIDE the expected reference set still rejects the verdict" {
+  source "$LIB"
+  mkexpected
+  # The counter-control for the row above, and the reason that row is a
+  # NARROWING rather than a hole. Byte-for-byte the same response except the
+  # failed path is the expected reference itself — so if the fix had simply
+  # stopped reading reference_access_failures, this row would go green too and
+  # the pair would prove nothing.
+  printf 'verdict: approve\nreference_access:\n  - path: ".speccraft/architecture.md"\n    sha256: "aaaa"\nreference_access_failures:\n  - path: ".speccraft/architecture.md"\n    reason: "sandbox denied read outside the working directory"\n' \
+    > "$TEST_DIR/resp.out"
+
+  run review_validate_reference_access "$TEST_DIR/resp.out" "$TEST_DIR/digests.txt" cli
+  [ "$status" -ne 0 ] || {
+    echo "a failure for an EXPECTED reference must still be rejected; got: $output" >&2
+    return 1
+  }
+  [ "$(printf '%s\n' "$output" | tail -1)" = "invalid:read-failure" ]
+}
+
 @test "a cli response is unaffected by the payload-digest rule" {
   source "$LIB"
   mkpayload
