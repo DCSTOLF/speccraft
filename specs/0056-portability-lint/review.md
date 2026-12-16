@@ -3,32 +3,30 @@ spec: "0056"
 reviewers: [codex, claude-p]
 quorum: 1
 verdict: approve-with-comments
+single_vendor_approval: false
 generated: 2026-12-16T00:00:00Z
 ---
 
-# Cross-model review — 0056 (round 7, scoped --diff re-review)
+# Cross-model review — 0056 (round 8, scoped --diff re-review)
 
 ## Reviewers
 
 | Agent | Verdict | Mode | Model | Vendor |
 |---|---|---|---|---|
-| codex | changes-requested | cli | inherit | openai |
+| codex | approve-with-comments | cli | inherit | openai |
 | claude-p | approve-with-comments | cli | inherit | anthropic |
 
 ## codex
 
-**Verdict:** changes-requested
+**Verdict:** approve-with-comments
 
 Concerns:
-- AC3 requires every permission fixture to fail before the fix, including the 0700 positive control. The allocator already returns the correct next id at 0700, so the requirement cannot be satisfied.
-- AC3 offers direct enumeration as an alternative to read-and-search checks, and claims glob enumeration requires search access. That is false for the allocator's glob. At 0400 and 0600 the pathname expands, but the later `-d` test fails. An enumeration-only probe can therefore admit the original collision.
-- AC6 defines outcomes for assignment-prefixed and run-wrapped builders, but its fixture table has no standalone row for either. The combined row cannot establish either exemption.
+- AC6 omits the requested run-wrapped builder followed by a GNU execution. Row 9 proves the standalone exemption, but neither row 10 nor row 11 proves the run exemption stops at the command boundary.
+- AC3's permission matrix distinguishes read-only from read-and-search checks, but cannot distinguish a search-only implementation from the required `-r && -x` conjunction.
 
 Suggestions:
-- Require pre-fix failures for the permission-denial rows only. The 0700 positive control must stay green before and after the fix.
-- Require effective read and search access explicitly, or an equivalent probe that checks both listing and child lookup. Correct the measurement table to separate pathname expansion from successful child inspection.
-- Add exempt fixtures for `FOO=1 make_gnu_tool` and `run make_gnu_tool`, plus a token-bearing command-substitution fixture expected to be caught. Update the fixture count.
-- State that the empty `review_hash_compare_outputs` control expects clean stdout and stderr with rc 0. The helper emits no literal "no outputs to compare" message.
+- Add AC6 row 12 with `run make_gnu_tool "$d" tac; grep -P x`, expected CAUGHT. Update the stated fixture count and the AC7 derivation.
+- Add a non-root 0100 denial fixture to AC3 and mutation-prove it against an `-x`-only implementation.
 
 Guardrail violations: none. Convention violations: none.
 
@@ -37,67 +35,56 @@ Guardrail violations: none. Convention violations: none.
 **Verdict:** approve-with-comments
 
 Concerns:
-- The AC6 awkward-forms "real-tree instances" column is wrong for two of its three rows. `no-gnu-userland.bats:200` is `SPECCRAFT_PROBE_PATH="$(make_bsd_path)" SPECCRAFT_FAKE_BASH_MAJOR=3 run bash "$SCRIPT"`. That is a command-substitution instance, not an env-prefix instance. There are zero `run make_*` lines and zero `VAR=x make_*` lines in tests/hooks/*.bats. Both exemptions protect no real-tree line today. This is the same unmeasured-premise shape that rounds 2-5 kept catching.
-- AC6 says "six-way", but the table has seven rows. AC7's row-count derivation would inherit the wrong number.
-- The "command position" definition lists separators only (start of line, `;`, `&&`, `||`, `|`, `(`, `do`/`then`/`else`). The table then marks `FOO=1 make_gnu_tool` and `run make_gnu_tool` as in command position, which the definition excludes.
-- The uid-0 skip clause sits inside the in-scope-sites fixture list, so it is unclear whether it covers the `review_hash_compare_outputs` unreadable row. Under root, a chmod-000 round dir is still enumerable. The row would pass for the wrong reason and would not go red when 0057 fixes the defect.
+- AC6's command-position definition still contradicts its own table, in a new place. The separator list includes `(`, so in `v="$(make_bsd_path tac)"` the builder is in command position by the definition and therefore exempt. The table says NOT exempt and row 11 expects CAUGHT.
+- AC6 has no trailing-GNU pair for the `run` carve-out. Row 10 pairs with row 8; row 11 is a command-substitution row. The prose "Rows 10 and 11 are the paired positives-turned-negatives" overstates the table.
+- AC6 says AC7's row-count derivation reads from the AC6 table, but AC7's text has no link back. It records only the 1223 baseline.
 
 Suggestions:
-- Rewrite the instances column from measurement. Env-prefix and `run` rows become "none in tree today (fixture-only)". The command-substitution row cites `no-gnu-userland.bats:107,149,158,167,175,187,200`. Record in plan.md that exempting these forms is load-bearing for zero real-tree lines.
-- Extend the command-position definition to skip leading `NAME=value` words and treat a leading `run` as transparent. Add one fixture per carve-out with a trailing GNU execution (`FOO=1 make_gnu_tool "$d" tac; grep -P x` and `run make_gnu_tool "$d" tac; grep -P x`, both CAUGHT). That shows the carve-outs do not reopen the whole-line suppression that rev 4 was killed for.
-- State that every chmod-based AC3 row skips under uid 0 with a named reason, including the `review_hash_compare_outputs` known-defect row.
+- Amend the definition so `(` is a separator only for a subshell or group, not the `$(` of a command substitution (or state that a builder inside `$(...)` is never in command position).
+- Add row 12 (`run make_gnu_tool "$d" tac; grep -P x` -> CAUGHT), update ELEVEN to TWELVE, and correct the "paired" sentence.
+- In AC7, add a clause that the new-row floor includes AC6's fixture-table count.
 
 Guardrail violations: none. Convention violations: none.
 
 ## Synthesis
 
-**Measured facts (independently confirmed by the orchestrating session this round).**
+**Headline.** This is the first round in eight where both reviewers approve. codex requested changes in rounds 1 through 7 and now approves with comments. The two approvals come from two different vendors (openai and anthropic), so `single_vendor_approval` is false. That is also a first. Both reviewers attested OK, their outputs are distinct, and both reported zero guardrail and zero convention violations. This is the fifth consecutive round with none.
 
-1. **Confirmed (codex). This changes required behaviour.** Revision 7 claimed that "glob enumeration requires search access" and offered "testing enumeration directly" as an acceptable alternative to `-r && -x`. That is false for the allocator's pattern. Measured on `"$T"/[0-9][0-9][0-9][0-9]-*` with one existing child:
-   - mode 0400: the glob expands to 1 name, and 0 pass `[ -d ]`
-   - mode 0600: the glob expands to 1 name, and 0 pass `[ -d ]`
-   - mode 0700: the glob expands to 1 name, and 1 passes
+**Status.** The spec stays `draft`. Quorum is met, but the operator has not ruled on promotion for this round. This is neither a stall nor a settled promotion. The decision is the operator's.
 
-   Directory read permission is enough to list names. `[ -d ]` is a stat and needs search permission. The result is still a wrong `0001`, but through a different mechanism. An enumeration-only probe would see a name at 0400 and conclude the directory is fine, which admits the original collision. The author's earlier five-mode measurement used `"$1"/*/` (trailing slash). That pattern forces a directory check during expansion, so it measured a different glob from the allocator's. The `-r && -x` requirement stands, and the enumeration-only alternative must be withdrawn.
+**Trend.** Over eight rounds the severity has strictly decreased. There have been no structural findings since round 5. Neither reviewer found a regression in the previously settled criteria (AC1, AC1a, AC1b, AC2, AC3a, AC4, AC5, AC6a, AC6b, and the AC7 baseline of 1223). Two of this round's four comments are real inconsistencies, not polish. They are items 1 and 2 below.
 
-2. **Confirmed (claude-p). Wording, but a second false claim.** The AC6 "real-tree instances" column is wrong for two of its three rows, and it was presented as measured. Measured:
-   - Zero `run make_{gnu_tool,bsd_path,versioned_tool,digest_tool}` lines in tests/hooks/*.bats.
-   - Zero `VAR=x make_*` lines.
-   - `no-gnu-userland.bats:200` has the builder inside `$(…)` within an assignment, so it is a command-substitution instance, and the `run` there wraps `bash`, not a builder.
+**Four remaining comments, by what they change.**
 
-   The rulings (exempt / exempt / not exempt) remain coherent. Both exemptions protect no real-tree line today, so they are forward-looking rules and must be justified that way. claude-p identifies this as the same unmeasured-premise shape that rounds 2-5 kept catching. It appears here in the table added to stop deferring oracles. This is the most useful observation of the round.
+Items that change required behaviour:
 
-3. **Confirmed (codex).** AC3 requires every permission fixture to "fail before the fix". That cannot hold for the 0700 positive control, because the allocator already returns the correct next id at 0700.
-4. **Confirmed (codex).** The AC6 fixture table has no standalone env-prefixed row and no standalone run-wrapped row. The combined row 7 cannot establish either exemption.
-5. **Confirmed (claude-p).** AC6 says "six-way" but the table has SEVEN rows. AC7's row-count derivation would inherit the wrong number.
-6. **Confirmed (claude-p).** The enumerated "command position" definition excludes `FOO=1 make_gnu_tool` and `run make_gnu_tool`, yet the table marks both as in command position. The definition must state both carve-outs: skip leading `NAME=value` assignment words, and treat `run` as transparent.
-7. **Confirmed (claude-p).** The uid-0 skip clause sits inside the in-scope-sites fixture list, so it may not cover the `review_hash_compare_outputs` unreadable row. Under root that row passes for the wrong reason (an empty but readable dir) and would fail to go red when 0057 fixes the defect.
+1. **AC3 matrix cannot discriminate an `-x`-only implementation (codex). CONFIRMED by measurement.** The orchestrating session measured this on the allocator's real glob with one child:
 
-**Agreement and disagreement.** Both reviewers agree that all seven round-6 action items are addressed and that there are no regressions in AC3a, AC4, AC5, AC6a, AC6b or AC7. They disagree on the verdict only. codex weights the AC3 permission contract as blocking. claude-p weights the remaining items as wording. Item 1 above settles that disagreement in codex's favour on substance. It is the only item that changes what the implementation may do.
+   | mode | -r | -x | -r&&-x | -x-only | glob expands / passes -d |
+   |---|---|---|---|---|---|
+   | 000 | n | n | FAIL | FAIL | 0/0 |
+   | 0100 | n | y | FAIL | **PASS** | 0/0 |
+   | 0300 | n | y | FAIL | **PASS** | 0/0 |
+   | 0400 | y | n | FAIL | FAIL | 1/0 |
+   | 0600 | y | n | FAIL | FAIL | 1/0 |
+   | 0700 | y | y | PASS | PASS | 1/1 |
 
-**Trend.** Severity is falling round over round. Round 7 has no structural findings, and the open items are confined to AC3 and AC6. Round 7 still found two false claims, and revision 7 itself introduced both: the enumeration-alternative claim and the real-tree instances column. The recurring failure is a stated premise that was not measured against the exact pattern or tree in question.
+   On all four currently specified modes (000/0400/0600/0700), an `-x`-only check agrees with the correct conjunction. The matrix would therefore validate a second wrong implementation. Mode 0100 is the discriminating row for that mutation, just as 0400 is for the `-r`-only one. This strengthens the required fixture set.
 
-**Violations.** Both reviewers reported zero guardrail violations and zero convention violations. This is the fourth round running.
+2. **AC6 command-position definition contradicts its table for `$(` (claude-p). CONFIRMED by inspection.** The enumerated separator list includes `(`. In `v="$(make_bsd_path tac)"` the builder sits immediately after `(`, so by the definition it is in command position and exempt. The awkward-forms table says NOT exempt, and fixture row 11 expects CAUGHT. An implementer following the definition literally turns row 11 red or weakens the row. This is the third time the definition and its table have disagreed. Round 7 caught the env-prefix and `run` forms, and revision 8 fixed those two and left `$(`. The fix must distinguish the grouping `(` of a subshell from the `$(` of a command substitution. This changes what the rule means for `$(`.
 
-**Verdict mechanics.** No reviewer said `reject`. Quorum of 1 is met arithmetically by claude-p's approve-with-comments, so the aggregate verdict is `approve-with-comments`. That arithmetic is not an endorsement. codex's changes-requested rests on a confirmed, measured defect in required behaviour, and the spec is still `draft`. The round report supplied no `single_vendor_approval` value, so the field is omitted from the frontmatter. The only approving reviewer is claude-p (anthropic).
+Items that are prose or linkage:
 
-**Promotion status.** The operator's standing ruling covered revision 7 plus this one round. No promotion ruling has been made for this round. This is neither a stall nor an approval. The next step, which is either revision 8 or promotion on the current text with these items tracked, is the operator's to decide.
+3. **Fixture prose overstates coverage (both reviewers).** Row 10 pairs with row 8 (env-prefix). Row 11 is a command-substitution row and does not pair with row 9 (`run`). Nothing proves that `run make_gnu_tool "$d" tac; grep -P x` is CAUGHT, so nothing proves the `run` exemption stops at the command boundary. Fix: add row 12 and correct the "paired positives-turned-negatives" sentence. Adding row 12 also adds one fixture to the table, so the count moves from eleven to twelve. That is a small fixture-set change, but the rule is already as intended.
 
-**Ordered action list for revision 8.**
+4. **AC7 lacks the back-link to AC6's row count (claude-p).** The "stated once" guarantee lives in only one of the two places that must agree. Add one clause to AC7.
 
-1. **Changes required behaviour.** Withdraw the "testing enumeration directly" alternative in AC3. Require effective read and search (`-r && -x`), or an equivalent probe that checks both listing and child lookup (the `[ -d ]` stat). Replace the five-mode measurement with one taken on the allocator's real glob `"$T"/[0-9][0-9][0-9][0-9]-*`, with a table that separates pathname expansion from successful `[ -d ]`.
+**Action:** Revision 9, in this order:
 
-   The rest is specification wording only:
+1. AC3: add a mode-0100 non-root denial fixture. Mutation-prove it against an `-x`-only implementation, so the 0100 row goes red there and green under `-r && -x`. Optionally add 0300 as a second witness.
+2. AC6: amend the command-position definition so `(` separates only for a subshell or group, never for the `$(` of a command substitution. State that a builder inside `$(...)` is never in command position. Check that the definition, the awkward-forms table and row 11 all agree.
+3. AC6: add row 12 (`run make_gnu_tool "$d" tac; grep -P x` -> CAUGHT). Change ELEVEN to TWELVE in the same edit. Correct the "Rows 10 and 11 are the paired..." sentence to pair 10 with 8 and 12 with 9, and describe 11 as the command-substitution row.
+4. AC7: add a clause saying the new-row floor includes AC6's fixture-table count, so the cross-reference works in both directions. Keep the 1223 baseline.
 
-2. Narrow the AC3 "fail before the fix" requirement to the denial rows (0400, 0600). Require the 0700 positive control to stay green before and after the fix.
-3. Rewrite the AC6 instances column from measurement. The env-prefix and `run` rows become "none in tree today (fixture-only)". The command-substitution row cites `no-gnu-userland.bats:107,149,158,167,175,187,200`. Justify both exemptions as forward-looking, and record in plan.md that they are load-bearing for zero real-tree lines.
-4. Extend the command-position definition with both carve-outs: skip leading `NAME=value` words, and treat a leading `run` as transparent.
-5. Add standalone fixture rows for `FOO=1 make_gnu_tool` (exempt) and `run make_gnu_tool` (exempt). Add trailing-GNU variants of each (`...; grep -P x`, CAUGHT). Add a token-bearing command-substitution fixture (CAUGHT).
-6. Correct "six-way" to the real row count after step 5. Derive the AC7 row count from the final table.
-7. State that every chmod-based AC3 row skips under uid 0 with a named reason, explicitly including the `review_hash_compare_outputs` unreadable known-defect row.
-8. Clarify that the empty `review_hash_compare_outputs` control expects clean stdout and stderr with rc 0, since the helper emits no "no outputs to compare" message.
-
-Before finalising revision 8, re-measure every number and citation it states against the real tree and the exact pattern used.
-
-**Action:** Revision 8 should apply the ordered list above. Item 1 is the only change to required behaviour. The operator decides whether to run another round or promote.
-reviewed_sha256: faec280adbddf9fe0d81d1c4aea9bc1e8384caa35f95200b6619353f7da1cedf
+Then resubmit for a scoped `--diff` round, passing the prior review.md via `--inline`. Items 1 and 2 are the ones that matter, and 3 and 4 are bookkeeping. The operator decides whether to promote now with these as tracked comments, or after revision 9.
+reviewed_sha256: eef5f6312dbb73090ef90587d62fbf5608304e699af3b9a5da439022b3bb0c53

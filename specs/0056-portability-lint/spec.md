@@ -1,7 +1,7 @@
 ---
 id: "0056"
 title: "A portability lint: actionlint plus a retired-label policy check it cannot replace, the zsh unmatched-glob class, and a sweep blind to its own subject"
-status: draft
+status: reviewed
 created: 2026-12-14
 authors: [claude]
 packages: [".github/workflows", "commands", "hooks", "tests/hooks"]
@@ -542,12 +542,40 @@ A hermetic lint job, plus the fixes it would have caught.
      | mode | `-r` | `-x` | `-r && -x` | glob expands to | passes `[ -d ]` |
      |---|---|---|---|---|---|
      | `000` | no | no | FAIL | 0 names | 0 |
+     | `0100` | no | **yes** | FAIL | **0 names** | 0 |
+     | `0300` | no | **yes** | FAIL | **0 names** | 0 |
      | `0400` | **yes** | no | FAIL | **1 name** | **0** |
      | `0600` | **yes** | no | FAIL | **1 name** | **0** |
      | `0700` | yes | yes | PASS | 1 name | 1 |
 
      Required check: **`[ -r "$d" ] && [ -x "$d" ]`**. `-r` alone is wrong at
-     `0400` **and** `0600`.
+     `0400` **and** `0600`; **`-x` alone is wrong at `0100` and `0300`**, where
+     the directory is searchable but not listable, so the glob yields **no
+     names at all** and the allocator returns a colliding `0001` while an
+     `-x`-only guard reports the tree is fine.
+
+     ⚠ **Read the last column as a COUNT, not as a verdict on `stat`.** It is
+     "how many expanded names passed `[ -d ]`", and `0` arises two different
+     ways: at `0400`/`0600` one name expands and **its stat fails** (no search),
+     while at `0100`/`0300` **no name expands at all**, so there is nothing to
+     stat — and a stat of a *known* path there **succeeds**, measured. The
+     visible `0` is identical and the mechanism is opposite. Stating it matters
+     because an implementer reading `0` at `0100` as "search access is not
+     enough to `stat`" would conclude an `-x` test is pointless and keep the
+     `-r`-only guard — re-deriving the error this row exists to catch, from this
+     row.
+
+     ⚠ **The `0100` row exists because the other four cannot see an `-x`-only
+     guard.** Measured across the mode set revision 8 specified — `000`, `0400`,
+     `0600`, `0700` — an `-x`-only implementation denies at `000`/`0400`/`0600`
+     and admits at `0700`, which is **exactly what `-r && -x` does**. All four
+     rows would be green against a second wrong implementation. `0100` is the
+     discriminating row for that mutation, and it is the mirror image of `0400`:
+     one bit each, opposite bits, and the conjunction is the only check that
+     fails both. `0300` is measured here and is deliberately **not** a required
+     fixture — the `0400`/`0600` pair already pins "the write bit does not
+     help", so a second pair of that shape would be redundant rather than
+     discriminating.
 
      ⚠ **Revision 7 said "glob enumeration requires search access" and offered
      "testing enumeration directly" as an acceptable alternative. BOTH were
@@ -570,24 +598,32 @@ A hermetic lint job, plus the fixes it would have caught.
      **Required fixtures per in-scope site**, and the mode set is the point:
 
      - `000` — neither bit. Bites, but **cannot discriminate**: a wrongly
-       written `-r`-only check passes this row.
-     - **`0400`** — readable, not searchable. **The discriminating row.**
+       written `-r`-only check passes this row, and so does an `-x`-only one.
+     - **`0400`** — readable, not searchable. **Discriminates `-r`-only.**
      - **`0600`** — readable and writable, not searchable. A second
        discriminating mode neither reviewer named; included because `0400` alone
        invites a `-w`-flavoured mis-fix.
+     - **`0100`** — searchable, not readable. **Discriminates `-x`-only**, which
+       the four modes above agree with on every row.
      - `0700` — the positive control: the loop must still do its work.
 
-     **"Fail before the fix" applies to the DENIAL rows only** — `000`, `0400`,
-     `0600`. Revision 7 required it of *every* permission fixture, which round 7
+     **"Fail before the fix" applies to the DENIAL rows only** — `000`, `0100`,
+     `0400`, `0600`. Revision 7 required it of *every* permission fixture, which round 7
      showed is unsatisfiable for `0700`: the allocator already returns the
      correct next id there, so the positive control is green **before and after**
      the fix, by design. A positive control that must first fail is not a
      control; conflating the two would have forced an implementer either to
      break working behaviour or to quietly drop the row.
 
-     The `0400` row must additionally be **mutation-proved against an `-r`-only
-     implementation** — that mutation is the only thing distinguishing a correct
-     guard from an inert one, and the `000` fixture cannot see the difference.
+     **Two mutations must be proved, one per discriminating row**, because a
+     single-bit guard can be wrong in either direction and `000` sees neither:
+
+     - the `0400` row against an **`-r`-only** implementation, and
+     - the `0100` row against an **`-x`-only** implementation.
+
+     Each mutation must red **its own** row and no other reasoning is accepted
+     for it: a mutation that reds some row somewhere proves only that the suite
+     has a row, not that this row bites.
 
      The failure is an **absolute, distinctly named error** — never the
      ambiguity message, which would make an unreadable tree indistinguishable
@@ -746,11 +782,49 @@ A hermetic lint job, plus the fixes it would have caught.
    `make_digest_tool "$TEST_DIR/gnu" sha256sum "$GNU_HEX"`) while catching a
    GNU execution that merely *shares* their line.
 
+   ⚠⚠ **What is exempt is the whole SIMPLE COMMAND headed by the builder — the
+   builder word together with its argument words, up to the next separator —
+   not the builder word alone.** The scope has to be spelled out because **in
+   every exempt row the GNU token is an ARGUMENT, never the command word**:
+   `tac` in `make_gnu_tool "$FIX/extra" tac`, `sha256sum` in
+   `make_digest_tool … sha256sum …`. A filter that exempted only the builder
+   word would still scan `tac` in its argument list and flag
+   `no-gnu-userland.bats:176` — reddening the real tree, which is this AC's own
+   stay-green clause, and contradicting fixture rows 1, 8 and 9. "Exempt the
+   builder" was true of what the rule is *for* and false of what an
+   implementation must actually do.
+
+   This is also what makes the command-position anchor load-bearing rather than
+   decorative: rows 1 and 11 carry the **same builder and the same `tac`
+   argument**, and differ only in whether the builder heads a simple command.
+   Row 1's `tac` is inside the exempt command's argument list; row 11's is
+   inside a `$(…)`, which is not a separator, so its command is not exempt and
+   `tac` is scanned.
+
+   **The exempt span therefore has TWO terminators, and `{` is the second
+   one.** It ends at the next separator, at an opening `{`, or at end of line —
+   whichever comes first. And a builder name **immediately followed by `()` is
+   a DEFINITION, not an invocation, so the builder exemption does not apply to
+   it at all** — which is the same distinction this AC drew at the top ("the
+   builder exemptions cover INVOCATIONS, not definitions"), now carried into the
+   span rule instead of being left to the reader.
+
+   ⚠ Both clauses exist because **fixture row 5 fails without them**. In
+   `make_gnu_tool() { grep -P x; }` the builder sits at the start of the line,
+   which the definition calls command position; with the span running "to the
+   next separator" that span reaches past `{` and swallows the `grep -P x` in
+   the body, making row 5 **exempt** where the table says **CAUGHT** — the
+   definition-versus-table shape again, inside the paragraph written to fix the
+   definition-versus-table shape. Row 5 is the fixture that pins both
+   terminators, and that is precisely why both reviewers demanded it: it is the
+   only row where the two clauses meet.
+
    **"Command position" is DEFINED, not left to intuition**, since an
    under-specified anchor is how both previous formulations failed. A builder
    name is in command position when it is the command word of a simple
    command — i.e. at the start of the line, or immediately after `;`, `&&`,
-   `||`, `|`, `(` or `do`/`then`/`else` — **plus two explicit carve-outs**:
+   `||`, `|`, a **grouping** `(` or `do`/`then`/`else` — **plus two explicit
+   carve-outs**:
 
    - **leading `NAME=value` assignment words are SKIPPED** before identifying the
      command word, so `FOO=1 make_gnu_tool …` has `make_gnu_tool` in command
@@ -764,6 +838,26 @@ A hermetic lint job, plus the fixes it would have caught.
    following the definition literally would have produced the opposite
    behaviour. The carve-outs are the definition, not commentary on it.
 
+   ⚠⚠ **A `(` is a separator ONLY as a subshell's grouping `(`, NEVER as the
+   `(` of a command substitution `$(`.** Round 8 caught the third instance of
+   this same definition-versus-table shape: revision 8's separator list said
+   plainly `(`, and `make_bsd_path` in `v="$(make_bsd_path tac)"` *does*
+   immediately follow a `(` — so by the definition it was in command position
+   and therefore **exempt**, while the awkward-forms table above and fixture row
+   11 both say **NOT exempt / CAUGHT**. One `(` had to mean two things and
+   silently meant the wrong one. The discriminator is the **preceding
+   character**: a `(` immediately preceded by `$` opens a command substitution
+   and is **not** a separator. For the avoidance of the same bug in the other
+   spelling, a backtick is **not** a separator either; `` v=`make_bsd_path tac` ``
+   is a command substitution and is treated exactly as the `$(…)` form.
+
+   The rule is stated in terms of the characters an implementation actually
+   inspects, because "command position" read as ordinary shell semantics gives
+   the opposite answer here: inside a substitution the builder genuinely *is*
+   that sub-command's command word. This filter deliberately departs from that,
+   and the departure is justified by measurement two paragraphs below — it is a
+   narrowing, so it can only ever catch more, never exempt more.
+
    **The outcome for all three awkward forms is STATED here, not deferred
    again.** Revision 6 required fixtures for them while leaving the oracle to
    "the definition must state…", which both reviewers flagged: the three
@@ -773,7 +867,7 @@ A hermetic lint job, plus the fixes it would have caught.
    |---|---|---|---|
    | **env-var prefix** — `FOO=1 make_gnu_tool …` | **NONE in tree today — fixture-only** | **YES** (assignment words skipped) | **exempt** |
    | **`run` wrapper** — `run make_gnu_tool …` | **NONE in tree today — fixture-only** | **YES** (`run` transparent) | **exempt** |
-   | **command substitution** — `bsd="$(make_bsd_path)"` | `no-gnu-userland.bats:107,149,158,167,175,187,200` | NO, for this filter's purpose | **NOT exempt** |
+   | **command substitution** — `bsd="$(make_bsd_path)"` | `no-gnu-userland.bats:107,149,158,167,175,187,200` | **NO** — `$(` is not a separator (nor is a backtick) | **NOT exempt** |
 
    ⚠ **Revision 7's version of this column was WRONG in two of three rows, and
    it was presented as measured.** Round 7 re-measured:
@@ -809,7 +903,7 @@ A hermetic lint job, plus the fixes it would have caught.
    it was **added to stop deferring oracles** and then asserted its own evidence
    without running anything. Revision 8 re-measured every citation in it.
 
-   Pinned by an **ELEVEN-row** fixture set. ⚠ The count is stated once, here,
+   Pinned by a **TWELVE-row** fixture set. ⚠ The count is stated once, here,
    and **AC7's row-count derivation reads it from this table** — revision 7 said
    "six-way" above a table of seven rows, which AC7 would have inherited as a
    wrong floor. Any row added below must update this number in the same edit.
@@ -827,14 +921,32 @@ A hermetic lint job, plus the fixes it would have caught.
    | 9 | **standalone `run` wrapper** — `run make_gnu_tool "$d" tac` | **exempt** |
    | 10 | **env-prefix + trailing GNU** — `FOO=1 make_gnu_tool "$d" tac; grep -P x` | **CAUGHT** |
    | 11 | **token-bearing command substitution** — `v="$(make_bsd_path tac)"` | **CAUGHT** |
+   | 12 | **`run` wrapper + trailing GNU** — `run make_gnu_tool "$d" tac; grep -P x` | **CAUGHT** |
 
-   Rows 8–11 close round 7's gap: revision 7 *defined* the env-prefix and `run`
+   Rows 8–12 close round 7's gap: revision 7 *defined* the env-prefix and `run`
    exemptions but gave them **no standalone fixtures**, so the combined row 7
    (which expects CAUGHT) could not establish either exemption — a rule with
-   only a negative fixture is a rule nothing proves. Rows 10 and 11 are the
-   paired positives-turned-negatives that stop rows 8/9 from over-exempting:
-   the exemption must survive a bare builder call and **not** survive a GNU
-   execution appended to it.
+   only a negative fixture is a rule nothing proves.
+
+   **Each exemption needs its own paired negative, and the pairing is stated
+   per row rather than as a range.** Revision 8 said "rows 10 and 11" were the
+   paired negatives for rows 8/9, which does not survive reading the rows:
+
+   | exemption | standalone positive | paired negative |
+   |---|---|---|
+   | env-var prefix | row 8 | **row 10** |
+   | `run` transparency | row 9 | **row 12** (added in revision 9) |
+
+   Row 11 pairs with neither — it is the command-substitution rule's own
+   fixture, and the only row that pins the `$(` carve-out above. So before row
+   12 existed, **nothing proved the `run` exemption stops at the command
+   boundary**: an implementation that treated `run` as exempting the whole line
+   passed rows 7 and 9 and was contradicted by no row at all. That is the same
+   shape as the env-prefix gap round 7 found, surviving one revision past the
+   fix that was supposed to close it.
+
+   The rule each paired negative enforces: the exemption must survive a bare
+   builder call and **not** survive a GNU execution appended after `;`.
 
    Rows 5 and 6 are the ones both reviewers demanded and revision 5 omitted:
 
@@ -938,6 +1050,17 @@ A hermetic lint job, plus the fixes it would have caught.
    first draft did. A new attestation row belongs in
    `spec-review-attestation.bats`, which carries no such pin. Any AC here that
    adds rows must check which files are floor-pinned before choosing a home.
+
+   **The derivation reads AC6's fixture count from AC6, which states it once.**
+   AC6 claims that this criterion does so; revision 8 recorded only the 1223
+   baseline here, so the claim pointed at nothing and the two numbers could
+   drift without either AC noticing. The derivation is therefore written as
+   `1223 + <AC6's stated count> + <the other ACs' rows>`, **naming AC6 as the
+   source of that term rather than repeating the number** — a second copy of the
+   count is exactly the duplication AC6's "stated once, here" rule exists to
+   prevent, and is how revision 7's "six-way" over a seven-row table would have
+   become a wrong floor. A row asserts the two agree, so a row added to AC6's
+   table without bumping its count reds the floor rather than silently passing.
 
 ## Out of scope
 

@@ -503,7 +503,7 @@ A hermetic lint job, plus the fixes it would have caught.
      | row | expected | status |
      |---|---|---|
      | round dir **absent** | `return 2` + the named error | **pinned here** — regression floor |
-     | round dir **empty** | rc 0, "no outputs to compare" | **pinned here** |
+     | round dir **empty** | rc 0, **clean stdout AND clean stderr** | **pinned here** |
      | round dir **unreadable** | rc 0 today — a **vacuous guard pass** | **pinned as a KNOWN DEFECT**, xfail-style, deferred to 0057 |
 
      The unreadable row is written **now** even though the fix is deferred, and
@@ -535,26 +535,37 @@ A hermetic lint job, plus the fixes it would have caught.
      guard pass, three are genuinely silent-empty (see the measured column).
      Saying "silent empty" of all of them was wrong in three distinct ways.
 
-     ⚠⚠ **The check is READ *AND* SEARCH access — `[ -r ]` ALONE IS INERT.**
-     Round 6 measured this, and it is the one behaviour change the round
-     produced. Directory *enumeration* needs the search (execute) bit, so a
-     check written as `[ -r "$dir" ]` passes while the glob still yields
-     nothing — the guard would be inert for precisely the failure it was added
-     to prevent. Measured across five modes, on a directory containing one
-     child:
+     ⚠⚠ **The check is READ *AND* SEARCH access — `[ -r ]` ALONE IS INERT, and
+     so is an ENUMERATION-ONLY probe.** Measured on the allocator's REAL
+     pattern, `"$tree"/[0-9][0-9][0-9][0-9]-*`, with one existing child:
 
-     | mode | `-r` | `-x` | `-r && -x` | glob enumerates |
-     |---|---|---|---|---|
-     | `000` | no | no | FAIL | 0 |
-     | `0400` | **yes** | no | FAIL | **0** |
-     | `0500` | yes | yes | PASS | 1 |
-     | `0600` | **yes** | no | FAIL | **0** |
-     | `0700` | yes | yes | PASS | 1 |
+     | mode | `-r` | `-x` | `-r && -x` | glob expands to | passes `[ -d ]` |
+     |---|---|---|---|---|---|
+     | `000` | no | no | FAIL | 0 names | 0 |
+     | `0400` | **yes** | no | FAIL | **1 name** | **0** |
+     | `0600` | **yes** | no | FAIL | **1 name** | **0** |
+     | `0700` | yes | yes | PASS | 1 name | 1 |
 
-     `[ -r "$d" ] && [ -x "$d" ]` tracks enumeration capability **exactly**;
-     `-r` alone is wrong at `0400` **and** `0600`. (Testing enumeration
-     directly is an acceptable alternative, but it must be the *same* test the
-     loop then performs.)
+     Required check: **`[ -r "$d" ] && [ -x "$d" ]`**. `-r` alone is wrong at
+     `0400` **and** `0600`.
+
+     ⚠ **Revision 7 said "glob enumeration requires search access" and offered
+     "testing enumeration directly" as an acceptable alternative. BOTH were
+     wrong, and round 7 caught it.** Directory **read** permission is enough to
+     *list names*, so the glob **does expand** at `0400`/`0600`; it is `[ -d ]`
+     — a `stat`, which needs **search** — that fails for every entry. The
+     visible symptom is the same wrong `0001`, but the mechanism is not, and the
+     consequence is concrete: **an enumeration-only probe sees a name at `0400`
+     and concludes the directory is fine**, re-admitting the id collision. The
+     enumeration-only alternative is therefore **WITHDRAWN**. Any probe used
+     instead of `-r && -x` must test *both* listing and `[ -d ]`.
+
+     ⚠ Revision 7's five-mode table was measured with `"$1"/*/` — a
+     **trailing-slash** pattern, which forces a directory check during expansion
+     and so reports 0 entries at `0400`. That is **a different glob from the one
+     the allocators use**. Measuring the wrong construct produced a table that
+     was internally consistent and still false about the code; the numbers above
+     are re-measured against the real pattern.
 
      **Required fixtures per in-scope site**, and the mode set is the point:
 
@@ -566,17 +577,31 @@ A hermetic lint job, plus the fixes it would have caught.
        invites a `-w`-flavoured mis-fix.
      - `0700` — the positive control: the loop must still do its work.
 
-     Each must **fail before the fix**, and the `0400` row must additionally be
-     **mutation-proved against an `-r`-only implementation** — that mutation is
-     the only thing distinguishing a correct guard from an inert one, and the
-     `000` fixture cannot see the difference.
+     **"Fail before the fix" applies to the DENIAL rows only** — `000`, `0400`,
+     `0600`. Revision 7 required it of *every* permission fixture, which round 7
+     showed is unsatisfiable for `0700`: the allocator already returns the
+     correct next id there, so the positive control is green **before and after**
+     the fix, by design. A positive control that must first fail is not a
+     control; conflating the two would have forced an implementer either to
+     break working behaviour or to quietly drop the row.
+
+     The `0400` row must additionally be **mutation-proved against an `-r`-only
+     implementation** — that mutation is the only thing distinguishing a correct
+     guard from an inert one, and the `000` fixture cannot see the difference.
 
      The failure is an **absolute, distinctly named error** — never the
      ambiguity message, which would make an unreadable tree indistinguishable
      from a genuine double back-reference, and never a silent empty.
 
-     ⚠ `chmod` does not restrict **root**, so every one of these rows must skip
-     with a named reason under uid 0 rather than passing vacuously.
+     ⚠ **`chmod` does not restrict root, so EVERY chmod-based row in this AC
+     skips under uid 0 with a named reason** — the three in-scope sites' denial
+     rows **and** the `review_hash_compare_outputs` known-defect row below.
+     Round 7 caught that this clause sat inside the in-scope fixture list and so
+     did not visibly reach that row; under root a mode-`000` round dir is still
+     enumerable, so the row would pass for the wrong reason (an
+     empty-but-readable dir) and — worse — **would fail to go red when 0057
+     fixes the defect**, defeating the one mechanism that makes the deferral
+     self-correcting.
 
    **Revision 2's claim that `orch_find_member_spec` needs active-before-archive
    PRECEDENCE was false and is withdrawn.** Verified in round 2: the function
@@ -725,35 +750,69 @@ A hermetic lint job, plus the fixes it would have caught.
    under-specified anchor is how both previous formulations failed. A builder
    name is in command position when it is the command word of a simple
    command — i.e. at the start of the line, or immediately after `;`, `&&`,
-   `||`, `|`, `(` or `do`/`then`/`else`.
+   `||`, `|`, `(` or `do`/`then`/`else` — **plus two explicit carve-outs**:
+
+   - **leading `NAME=value` assignment words are SKIPPED** before identifying the
+     command word, so `FOO=1 make_gnu_tool …` has `make_gnu_tool` in command
+     position;
+   - **`run` is TRANSPARENT**, so `run make_gnu_tool …` likewise has
+     `make_gnu_tool` in command position.
+
+   ⚠ Round 7 caught that revision 7's enumerated separator list **excluded**
+   both forms while the table immediately below marked them as *in* command
+   position — the definition contradicted its own table, and an implementer
+   following the definition literally would have produced the opposite
+   behaviour. The carve-outs are the definition, not commentary on it.
 
    **The outcome for all three awkward forms is STATED here, not deferred
    again.** Revision 6 required fixtures for them while leaving the oracle to
    "the definition must state…", which both reviewers flagged: the three
    treatments *are* the definition.
 
-   | form | real-tree instances | in command position? | exempt? |
+   | form | real-tree instances (**re-measured**) | in command position? | exempt? |
    |---|---|---|---|
-   | **env-var prefix** — `FOO=1 make_gnu_tool …` | `no-gnu-userland.bats:200` | **YES** — the assignment prefix is not a command | **exempt** |
-   | **`run` wrapper** — `run make_gnu_tool …` | bats idiom throughout | **YES** — `run` is transparent; the builder is the command it runs | **exempt** |
+   | **env-var prefix** — `FOO=1 make_gnu_tool …` | **NONE in tree today — fixture-only** | **YES** (assignment words skipped) | **exempt** |
+   | **`run` wrapper** — `run make_gnu_tool …` | **NONE in tree today — fixture-only** | **YES** (`run` transparent) | **exempt** |
    | **command substitution** — `bsd="$(make_bsd_path)"` | `no-gnu-userland.bats:107,149,158,167,175,187,200` | NO, for this filter's purpose | **NOT exempt** |
 
-   ⚠ The `$(…)` row deliberately departs from ordinary shell semantics — inside
-   a substitution the builder *is* that sub-command's command word — and
-   claude-p was right to flag revision 6 for asserting it without justifying
-   it. The justification is **measured, not theoretical**: none of those seven
-   `$(…)` lines carries a GNU token at all, so they are never candidates for
-   the sweep and the exemption is doing no work for them. Declining to exempt
-   them is therefore **safe today**, and it keeps the rule narrow. Where the
-   exemption *is* load-bearing is the two command-position calls that really do
-   carry tokens — `no-gnu-userland.bats:176` (`make_gnu_tool "$FIX/extra" tac`)
-   and `spec-review-payload.bats:505`
-   (`make_digest_tool "$TEST_DIR/gnu" sha256sum "$GNU_HEX"`). A row records
-   that measurement, so if a future `$(…)` line gains a GNU token the rule is
-   revisited rather than silently wrong.
+   ⚠ **Revision 7's version of this column was WRONG in two of three rows, and
+   it was presented as measured.** Round 7 re-measured:
 
-   Pinned by a **six-way** fixture set — revision 5 listed four and dropped the
-   two that matter most:
+   - There are **zero** `run make_{gnu_tool,bsd_path,versioned_tool,digest_tool}`
+     lines in `tests/hooks/*.bats`.
+   - There are **zero** `VAR=x make_*` lines.
+   - `no-gnu-userland.bats:200` is
+     `SPECCRAFT_PROBE_PATH="$(make_bsd_path)" SPECCRAFT_FAKE_BASH_MAJOR=3 run bash "$SCRIPT"`
+     — the builder sits inside `$(…)` **within an assignment**, so it is a
+     **command-substitution** instance, not an env-prefix one, and the `run`
+     there wraps `bash`, not a builder.
+
+   So the rulings stand, but **both exemptions are FORWARD-LOOKING: they protect
+   no real-tree line today**, and must be justified as rules for forms the suite
+   may adopt rather than as protections of existing code. `plan.md` records that
+   they are load-bearing for **zero** lines — otherwise a later reader removes
+   them as dead and is right by the evidence in front of them.
+
+   The `$(…)` row deliberately departs from ordinary shell semantics — inside a
+   substitution the builder *is* that sub-command's command word. The
+   justification is measured: **none of those seven `$(…)` lines carries a GNU
+   token**, so they are never sweep candidates and the exemption does no work
+   for them; declining to exempt them is safe today and keeps the rule narrow.
+   Where the exemption **is** load-bearing is the two command-position calls that
+   really do carry tokens — `no-gnu-userland.bats:176`
+   (`make_gnu_tool "$FIX/extra" tac`) and `spec-review-payload.bats:505`
+   (`make_digest_tool "$TEST_DIR/gnu" sha256sum "$GNU_HEX"`). A row records that
+   measurement, so if a future `$(…)` line gains a GNU token the rule is revisited
+   rather than silently wrong.
+
+   ⚠ This column is the clearest instance of the pattern every round has caught:
+   it was **added to stop deferring oracles** and then asserted its own evidence
+   without running anything. Revision 8 re-measured every citation in it.
+
+   Pinned by an **ELEVEN-row** fixture set. ⚠ The count is stated once, here,
+   and **AC7's row-count derivation reads it from this table** — revision 7 said
+   "six-way" above a table of seven rows, which AC7 would have inherited as a
+   wrong floor. Any row added below must update this number in the same edit.
 
    | # | fixture | expected |
    |---|---|---|
@@ -764,6 +823,18 @@ A hermetic lint job, plus the fixes it would have caught.
    | 5 | **builder DEFINITION with a GNU body** — `make_gnu_tool() { grep -P x; }` | **CAUGHT** |
    | 6 | **`for t in a b; do grep -P x "$t"; done`** | **CAUGHT** |
    | 7 | **combined** — `V="$(make_bsd_path)" run bash x; grep -P y` | **CAUGHT** |
+   | 8 | **standalone env-prefix** — `FOO=1 make_gnu_tool "$d" tac` | **exempt** |
+   | 9 | **standalone `run` wrapper** — `run make_gnu_tool "$d" tac` | **exempt** |
+   | 10 | **env-prefix + trailing GNU** — `FOO=1 make_gnu_tool "$d" tac; grep -P x` | **CAUGHT** |
+   | 11 | **token-bearing command substitution** — `v="$(make_bsd_path tac)"` | **CAUGHT** |
+
+   Rows 8–11 close round 7's gap: revision 7 *defined* the env-prefix and `run`
+   exemptions but gave them **no standalone fixtures**, so the combined row 7
+   (which expects CAUGHT) could not establish either exemption — a rule with
+   only a negative fixture is a rule nothing proves. Rows 10 and 11 are the
+   paired positives-turned-negatives that stop rows 8/9 from over-exempting:
+   the exemption must survive a bare builder call and **not** survive a GNU
+   execution appended to it.
 
    Rows 5 and 6 are the ones both reviewers demanded and revision 5 omitted:
 
