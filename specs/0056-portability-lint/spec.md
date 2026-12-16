@@ -1,7 +1,7 @@
 ---
 id: "0056"
 title: "A portability lint: actionlint plus a retired-label policy check it cannot replace, the zsh unmatched-glob class, and a sweep blind to its own subject"
-status: reviewed
+status: planned
 created: 2026-12-14
 authors: [claude]
 packages: [".github/workflows", "commands", "hooks", "tests/hooks"]
