@@ -346,10 +346,21 @@ A hermetic lint job, plus the fixes it would have caught.
    revision 5 fixing this in AC1b and leaving What and AC2 contradicting it —
    the same fix-one-site-leave-another shape as the AC6 wording): **two pinned
    binary fetches** (`actionlint`, `claude`) **plus `go mod download`** for the
-   Go parser. A **cold-cache** row proves the job provisions from scratch — on
-   a runner with no `setup-go` cache and no pre-installed CLI — because every
-   other row here would pass on a warm runner while the job is unbuildable on a
-   cold one.
+   Go parser. A **cold-cache** row proves the job provisions from scratch,
+   because every other row here would pass on a warm runner while the job is
+   unbuildable on a cold one.
+
+   ⚠ **The cold-cache MECHANISM is named, not just the environment.** Revision
+   6 asked for "a runner with no `setup-go` cache and no pre-installed CLI",
+   which round 6 correctly called unimplementable as a bats row: a test on a
+   warm dev host cannot conjure that environment, so the row would either not
+   exist or quietly assert nothing — the inert shape this AC exists to prevent.
+   The mechanism is a **dedicated `lint.yml` job** (or step) that sets
+   `actions/setup-go` with **`cache: false`** and resolves its tools from a
+   **clean PATH**, so provisioning is exercised on every run rather than
+   simulated. A fresh-container run is an acceptable equivalent. What is **not**
+   acceptable is a bats row claiming to test cold provisioning, since the
+   environment is the assertion and bats cannot create it.
 3. **All eight glob loops become zsh-safe by making the GLOB itself null-safe,
    not by replacing the glob.** Each affected function opens with a
    shell-guarded option change — `[ -n "${ZSH_VERSION:-}" ] && setopt
@@ -458,9 +469,22 @@ A hermetic lint job, plus the fixes it would have caught.
      Because the loop has **two operands**, the readability check is **per
      operand**. Required rows, each asserting an **absolute** outcome: archive
      unreadable with a back-reference in both trees → **refuse**, never
-     `0001-a`; active tree unreadable → refuse; both unreadable → refuse; and
-     the normal case — archive **absent** → still empty/exit 0, so the fix does
-     not turn a routine host-repo layout into an error.
+     `0001-a`; active tree unreadable → refuse; both unreadable → refuse.
+
+     ⚠ **The archive-absent control must be CONDITIONED ON THE ACTIVE TREE.**
+     Revision 6 stated it unconditionally — "archive absent → still empty/exit
+     0" — which round 6 caught as contradicting AC3a and risking the very
+     double-allocation this site is being fixed for: an absent archive with a
+     live active match must return **the match**, not empty. Split into two
+     rows:
+
+     | archive | active tree | expected |
+     |---|---|---|
+     | absent | **no** match | empty, exit 0 |
+     | absent | **one** match | **the slug**, exit 0 — never empty |
+
+     An absent archive is a routine host-repo layout, so neither row may become
+     an error; that is what separates *absent* from *unreadable* here.
 
      ⚠ **`review_hash_compare_outputs`: revision 5's cell was FALSE.** It
      claimed `return 2` on an unreadable dir and called it "preserved". Only the
@@ -471,6 +495,22 @@ A hermetic lint job, plus the fixes it would have caught.
      clothes. The absent-case `return 2` **is** preserved; the unreadable case
      is a **known defect, explicitly deferred to 0057**, and the spec says so
      rather than implying the guard is sound.
+
+     **Three SEPARATE control rows are required** (round 5 asked, revision 6
+     corrected the table but never required the rows — a table is documentation,
+     a row is a test):
+
+     | row | expected | status |
+     |---|---|---|
+     | round dir **absent** | `return 2` + the named error | **pinned here** — regression floor |
+     | round dir **empty** | rc 0, "no outputs to compare" | **pinned here** |
+     | round dir **unreadable** | rc 0 today — a **vacuous guard pass** | **pinned as a KNOWN DEFECT**, xfail-style, deferred to 0057 |
+
+     The unreadable row is written **now** even though the fix is deferred, and
+     asserts today's wrong behaviour explicitly. That is deliberate: it makes
+     the defect visible in the suite instead of resting in prose, and when 0057
+     fixes it the row fails loudly and must be updated — which is the only
+     mechanism that stops a deferred defect from being silently forgotten.
 
      ⚠ **`review_hash_compare_outputs` keeps its `return 2`.** Revision 4's
      table said "treat as no outputs to compare", which round 4 showed would
@@ -495,9 +535,48 @@ A hermetic lint job, plus the fixes it would have caught.
      guard pass, three are genuinely silent-empty (see the measured column).
      Saying "silent empty" of all of them was wrong in three distinct ways.
 
-     Each allocator needs an unreadable-parent fixture (mode `000`), **shown to
-     fail before the fix**. ⚠ `chmod 000` does not restrict **root**, so the row
-     must skip with a named reason under uid 0 rather than passing vacuously.
+     ⚠⚠ **The check is READ *AND* SEARCH access — `[ -r ]` ALONE IS INERT.**
+     Round 6 measured this, and it is the one behaviour change the round
+     produced. Directory *enumeration* needs the search (execute) bit, so a
+     check written as `[ -r "$dir" ]` passes while the glob still yields
+     nothing — the guard would be inert for precisely the failure it was added
+     to prevent. Measured across five modes, on a directory containing one
+     child:
+
+     | mode | `-r` | `-x` | `-r && -x` | glob enumerates |
+     |---|---|---|---|---|
+     | `000` | no | no | FAIL | 0 |
+     | `0400` | **yes** | no | FAIL | **0** |
+     | `0500` | yes | yes | PASS | 1 |
+     | `0600` | **yes** | no | FAIL | **0** |
+     | `0700` | yes | yes | PASS | 1 |
+
+     `[ -r "$d" ] && [ -x "$d" ]` tracks enumeration capability **exactly**;
+     `-r` alone is wrong at `0400` **and** `0600`. (Testing enumeration
+     directly is an acceptable alternative, but it must be the *same* test the
+     loop then performs.)
+
+     **Required fixtures per in-scope site**, and the mode set is the point:
+
+     - `000` — neither bit. Bites, but **cannot discriminate**: a wrongly
+       written `-r`-only check passes this row.
+     - **`0400`** — readable, not searchable. **The discriminating row.**
+     - **`0600`** — readable and writable, not searchable. A second
+       discriminating mode neither reviewer named; included because `0400` alone
+       invites a `-w`-flavoured mis-fix.
+     - `0700` — the positive control: the loop must still do its work.
+
+     Each must **fail before the fix**, and the `0400` row must additionally be
+     **mutation-proved against an `-r`-only implementation** — that mutation is
+     the only thing distinguishing a correct guard from an inert one, and the
+     `000` fixture cannot see the difference.
+
+     The failure is an **absolute, distinctly named error** — never the
+     ambiguity message, which would make an unreadable tree indistinguishable
+     from a genuine double back-reference, and never a silent empty.
+
+     ⚠ `chmod` does not restrict **root**, so every one of these rows must skip
+     with a named reason under uid 0 rather than passing vacuously.
 
    **Revision 2's claim that `orch_find_member_spec` needs active-before-archive
    PRECEDENCE was false and is withdrawn.** Verified in round 2: the function
@@ -646,11 +725,32 @@ A hermetic lint job, plus the fixes it would have caught.
    under-specified anchor is how both previous formulations failed. A builder
    name is in command position when it is the command word of a simple
    command — i.e. at the start of the line, or immediately after `;`, `&&`,
-   `||`, `|`, `(` or `do`/`then`/`else`. It is **NOT** in command position
-   inside `$(…)` command substitution (`$(make_bsd_path …)`), and the
-   definition must state how it treats an **env-var prefix**
-   (`FOO=1 make_gnu_tool …`) and a **`run` wrapper** (`run make_gnu_tool …`),
-   both of which occur in this suite. Each of those forms gets a fixture.
+   `||`, `|`, `(` or `do`/`then`/`else`.
+
+   **The outcome for all three awkward forms is STATED here, not deferred
+   again.** Revision 6 required fixtures for them while leaving the oracle to
+   "the definition must state…", which both reviewers flagged: the three
+   treatments *are* the definition.
+
+   | form | real-tree instances | in command position? | exempt? |
+   |---|---|---|---|
+   | **env-var prefix** — `FOO=1 make_gnu_tool …` | `no-gnu-userland.bats:200` | **YES** — the assignment prefix is not a command | **exempt** |
+   | **`run` wrapper** — `run make_gnu_tool …` | bats idiom throughout | **YES** — `run` is transparent; the builder is the command it runs | **exempt** |
+   | **command substitution** — `bsd="$(make_bsd_path)"` | `no-gnu-userland.bats:107,149,158,167,175,187,200` | NO, for this filter's purpose | **NOT exempt** |
+
+   ⚠ The `$(…)` row deliberately departs from ordinary shell semantics — inside
+   a substitution the builder *is* that sub-command's command word — and
+   claude-p was right to flag revision 6 for asserting it without justifying
+   it. The justification is **measured, not theoretical**: none of those seven
+   `$(…)` lines carries a GNU token at all, so they are never candidates for
+   the sweep and the exemption is doing no work for them. Declining to exempt
+   them is therefore **safe today**, and it keeps the rule narrow. Where the
+   exemption *is* load-bearing is the two command-position calls that really do
+   carry tokens — `no-gnu-userland.bats:176` (`make_gnu_tool "$FIX/extra" tac`)
+   and `spec-review-payload.bats:505`
+   (`make_digest_tool "$TEST_DIR/gnu" sha256sum "$GNU_HEX"`). A row records
+   that measurement, so if a future `$(…)` line gains a GNU token the rule is
+   revisited rather than silently wrong.
 
    Pinned by a **six-way** fixture set — revision 5 listed four and dropped the
    two that matter most:
@@ -663,6 +763,7 @@ A hermetic lint job, plus the fixes it would have caught.
    | 4 | non-builder whose name merely *resembles* a builder | caught |
    | 5 | **builder DEFINITION with a GNU body** — `make_gnu_tool() { grep -P x; }` | **CAUGHT** |
    | 6 | **`for t in a b; do grep -P x "$t"; done`** | **CAUGHT** |
+   | 7 | **combined** — `V="$(make_bsd_path)" run bash x; grep -P y` | **CAUGHT** |
 
    Rows 5 and 6 are the ones both reviewers demanded and revision 5 omitted:
 
@@ -679,6 +780,19 @@ A hermetic lint job, plus the fixes it would have caught.
      command-position change**, because `for t in ` is not a builder name and
      the re-anchoring never touches it. It is the same blindness class AC6
      exists to close, found in the clause AC6 was already rewriting.
+
+     **Resolution: the `for t in ` alternative is REMOVED outright**, not
+     narrowed or re-anchored. Revision 6 required row 6 to be caught without
+     saying what happens to the clause, leaving the implementer to guess.
+     Removal is **safe by measurement, not by argument**: over the whole of
+     `tests/hooks`, **no `for … in` line carries a form `gnu_form_pattern`
+     matches** (reproduced independently by claude-p and by this session —
+     `no-gnu-userland.bats:36` lists bare tool *names*, and no bare `tac`
+     appears in any for-list). So the clause exempts nothing the sweep would
+     otherwise flag, and deleting it cannot red the stay-green clause. That
+     measurement is recorded in `plan.md` beside the change, because the safety
+     of the deletion is a fact about today's tree that a future for-list could
+     invalidate.
 
    The exempt builder set stays an enumerated, commented list, and a row
    asserts a name NOT on it is not exempted by resembling one.
