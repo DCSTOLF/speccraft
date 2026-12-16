@@ -105,3 +105,119 @@ spec_new_scaffold() {
     echo "_none_"
   } > "$file"
 }
+
+# --- spec id allocation (spec 0055 AC8 / AC8a) -----------------------------
+#
+# `new.md` step 4 used to tell the model to run `ls specs/` and take the
+# highest prefix + 1. Consolidation moves a closed spec to
+# `specs/.archive/<id>-<slug>/`, so that rule sees a handful of live
+# directories where dozens of ids exist, and the id it computes COLLIDES with
+# an archived spec — silently, permanently, and leaving every cross-reference
+# by id ambiguous. It also ignored `reserves-specs`, the frontmatter field
+# spec 0005 added so a follow-up id could be held; 0005 reserves `0006` and
+# `0006` was never used, so this repo carries a hole a reservation-blind
+# allocator would hand straight out.
+#
+# PORTABILITY, which is a hard constraint here and not a preference: every
+# enumeration goes through `find … | while IFS= read -r`. A `for d in
+# "$tree"/*/` loop is fatal under zsh when the glob matches nothing (`nomatch`)
+# and these libs run under zsh on macOS, and `for x in $list` iterates ONCE
+# under zsh rather than word-splitting. Both shapes are banned in this file.
+
+# _spec_frontmatter <file> — the YAML frontmatter block only, exclusive of its
+# `---` fences. Empty when the file does not open with a fence.
+#
+# Scoping matters: this repo contains `reserves-specs` in indented backticked
+# prose, inside an HTML comment, and the field is the kind of thing a spec
+# body quotes while discussing it. A `^reserves-specs:` grep over a whole file
+# would read any of those as a live reservation and hold an id nobody reserved.
+_spec_frontmatter() {
+  [ -f "${1:-}" ] || return 0
+  awk '
+    NR == 1 && $0 != "---" { exit }
+    NR == 1                { infm = 1; next }
+    infm && $0 == "---"    { exit }
+    infm                   { print }
+  ' "$1"
+}
+
+# spec_ids_for <repo-root> — every four-digit spec id under `specs/` and
+# `specs/.archive/`, one per line.
+#
+# NOT DEDUPLICATED, deliberately. A duplicate id is a defect, and a collector
+# that collapsed it would make AC8a's standing uniqueness check structurally
+# unable to fail — the check would then prove only that the collector works.
+spec_ids_for() {
+  local root="${1:-}" tree name
+  [ -n "$root" ] || {
+    printf 'spec_ids_for: repo root required\n' >&2
+    return 2
+  }
+  for tree in "$root/specs" "$root/specs/.archive"; do
+    [ -d "$tree" ] || continue
+    find "$tree" -mindepth 1 -maxdepth 1 -type d 2>/dev/null \
+      | sed 's|.*/||' \
+      | while IFS= read -r name; do
+          # `.archive` itself and any non-spec directory fall out here.
+          case "$name" in
+            [0-9][0-9][0-9][0-9]-*) printf '%s\n' "${name%%-*}" ;;
+          esac
+        done
+  done
+}
+
+# spec_reserved_ids <repo-root> — every id held by a `reserves-specs:` key in
+# a spec's FRONTMATTER, in either tree, one per line.
+spec_reserved_ids() {
+  local root="${1:-}" tree f
+  [ -n "$root" ] || {
+    printf 'spec_reserved_ids: repo root required\n' >&2
+    return 2
+  }
+  for tree in "$root/specs" "$root/specs/.archive"; do
+    [ -d "$tree" ] || continue
+    find "$tree" -mindepth 2 -maxdepth 2 -name spec.md -type f 2>/dev/null \
+      | while IFS= read -r f; do
+          _spec_frontmatter "$f" \
+            | grep '^reserves-specs:' 2>/dev/null \
+            | grep -oE '[0-9]{4}' 2>/dev/null || true
+        done
+  done
+}
+
+# spec_new_next_id <repo-root> — the lowest four-digit id strictly above every
+# existing id and not reserved. `0001` for a tree with no specs.
+#
+# Strictly ABOVE the maximum rather than filling gaps: an id that was used and
+# consolidated away, or deliberately skipped, must never be reissued — a
+# re-used id makes two different specs answer to one name in every changelog,
+# review and cross-reference that already shipped.
+spec_new_next_id() {
+  local root="${1:-}" id n max=0 reserved cand padded limit
+  [ -n "$root" ] || {
+    printf 'spec_new_next_id: repo root required\n' >&2
+    return 2
+  }
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    n="$((10#$id))"
+    [ "$n" -le "$max" ] || max="$n"
+  done < <(spec_ids_for "$root")
+
+  reserved="$(spec_reserved_ids "$root")"
+  cand="$((max + 1))"
+  # Bounded so a pathological reservation list cannot spin forever; 1000 is far
+  # beyond any plausible run of consecutive reservations, and exceeding it is
+  # reported rather than papered over.
+  limit="$((cand + 1000))"
+  while [ "$cand" -lt "$limit" ]; do
+    padded="$(printf '%04d' "$cand")"
+    printf '%s\n' "$reserved" | grep -qxF "$padded" || {
+      printf '%s\n' "$padded"
+      return 0
+    }
+    cand="$((cand + 1))"
+  done
+  printf 'spec_new_next_id: no free id within 1000 of %04d; reservations look wrong\n' "$((max + 1))" >&2
+  return 1
+}
