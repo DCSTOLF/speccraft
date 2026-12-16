@@ -91,4 +91,4 @@ Single-vendor note: the round report supplied no `single_vendor_approval` line, 
 7. Smaller edits: add a guard that `null_glob` precedes the loop; correct the guard-retention rationale to include the plain-file filter; define "adjacent comment" as an exact position in AC1a; change "each converted function" to "each fixed function" in AC4; align Why (1) with AC1a.
 
 Before re-review, run a scoped `--diff` round with the prior review.md passed via `--inline`.
-reviewed_sha256: 1f5a0deac9002875b2c1fcf67f179c889551672eaa71e6e4958e1a48517bab37
+reviewed_sha256: 8d6405b640b6bfe703fc618582d2005a6845992ef9ea31e9256809ec11b37463
