@@ -6,89 +6,91 @@ verdict: changes-requested
 generated: 2026-12-16T00:00:00Z
 ---
 
-# Cross-model review — 0056 (round 3, scoped --diff)
+# Cross-model review — 0056 (round 4, scoped --diff)
 
 ## Reviewers
 
 | Agent | Verdict | Mode | Model | Vendor |
 |---|---|---|---|---|
 | codex | changes-requested | cli | inherit | openai |
-| claude-p | approve-with-comments | cli | inherit | anthropic |
+| claude-p | changes-requested | cli | inherit | anthropic |
 
 ## codex
 
 **Verdict:** changes-requested
 
 Concerns:
-- AC6's definition-only builder exemption contradicts its own real-tree-green requirement. The existing GNU-form pattern matches legitimate builder invocations (`no-gnu-userland.bats:176`, `spec-review-payload.bats:505`), and neither is a function definition.
-- AC3 still leaves the absent, empty and unreadable parent contracts to the implementation for the six non-allocator functions. For example, `orch_find_member_spec` must tell an absent optional archive from an unreadable archive that may hold adoption candidates.
-- AC6a promises an explicit `paths-ignore` stance but never specifies one (whether specs-only feature pushes or PRs must run lint).
-- Why (2) names the `init.lib.sh` site as `init_*`. The actual function is `ws_detect_members`, which undermines the function-name-keyed coverage requirement.
+- AC6 retains the unanchored builder-name exclusion while requiring detection of GNU executions sharing a line with a builder name. The whole-line exclusion still suppresses those executions and similarly named non-builders (codex ran the detector plus the exclusion on `make_gnu_tool "$dir" tac; grep -P x`, `make_gnu_tool() { grep -P x; }` and `my_make_gnu_tool grep -P x`; all three were discarded by the builder clause alone).
+- AC1b claims gopkg.in/yaml.v3 needs no third network fetch, but tools/go.mod does not declare it and tools/ has no vendor directory. This conflicts with AC2's two-fetch budget on a cold runner.
+- AC3 changes review_hash_compare_outputs on an absent round directory from an explicit error (return 2) to "no outputs to compare". This weakens an existing review-integrity check (commands/spec/review.lib.sh:1885).
+- AC3 does not require independent active-tree and archive scan failures to override a successful match in the other tree. AC4 still requires parity only for empty directories, so the new unreadable-parent contracts are not pinned across shells.
 
 Suggestions:
-- In AC6, distinguish builder invocations from definitions. Exempt only the harmless fragment and test that a later GNU-only execution on the same line is still caught. Fixtures: `make_gnu_tool "$dir" tac` passes; `make_gnu_tool "$dir" tac; grep -P x` fails; `make_gnu_tool() { grep -P x; }` fails; `f() { grep -P x; }` fails.
-- Add a compact per-function scan-contract table (missing, empty, unreadable parent, including independent active and archive scan failures).
-- State the lint workflow's `paths-ignore` decision for both events and assert it from parsed YAML.
-- Replace `init_*` with `ws_detect_members` everywhere.
-- Explicitly amend the existing unmatched-glob convention to permit function-scoped `null_glob`, and test caller-option restoration on success and error returns.
-- Align Why (1) with AC1a (prevent unjustified pins, not encode retirement).
+- Scope AC6 exemptions to exact builder-invocation fragments, preserving detection of later commands and of GNU executions inside builder definitions. Reconcile the unchanged What bullet.
+- Provide a cold-cache provisioning strategy for the YAML dependency, or revise the fetch budget.
+- Preserve the missing-round-directory error; distinguish it from an existing empty round directory (separate controls).
+- Require unreadable-parent parity in both shells, including an unreadable archive with an active match, and assert option restoration on success and error returns.
+- Correct AC3's guard rationale: `-e` (consolidate_existing_domains) accepts directories, while the allocators' `-d` guards reject matching plain files.
+- Align Why (1) with the prospective version-pin policy and define the exact position of an adjacent justification.
 
-Convention violation (surfaced regardless of quorum):
-- "A sourced lib must behave identically under bash and zsh": the existing unmatched-glob convention prescribes `find` fed through a here-doc. The What section's second bullet and AC3 reject that idiom with no corresponding amendment.
+Violations: guardrail none; convention none.
 
 ## claude-p
 
-**Verdict:** approve-with-comments
+**Verdict:** changes-requested
 
 Concerns:
-- The site table keys the `init.lib.sh` row as `init_*`, a wildcard that matches no function. The loop at `commands/init.lib.sh:174` sits inside `ws_detect_members` (defined at :171). This breaks the rule revision 3 itself introduced (key by function name). The other seven names were checked and are correct.
-- AC3's scan-error rule (unreadable directory must not read as "nothing found") already differs from today's bash behaviour, where `pm_next_id`/`arch_next_id` allocate 0001 on an unreadable parent. The rule must hold in both shells, or AC4's parity rows will disagree on an unreadable fixture. Reasoned from glob semantics; a live probe was blocked by the sandbox.
-- AC3's reason for keeping the existing guards is incomplete. In `pm_next_id`/`arch_next_id`, `[ -d ]` also drops plain files matching `[0-9][0-9][0-9][0-9]-*`, which stays live under `null_glob`. The conclusion is right but the stated reason invites a later cleanup that would remove a filter still doing work.
-- AC1b and AC6a require checks that "parse YAML" without naming the parser. Those fixtures run in the ordinary bats lane, which also runs on macOS, so an unpinned `yq` or python import is a new portability dependency.
+- AC6 contradicts itself on the case it calls discriminating. The builder clause is a whole-line `grep -vE` (tests-portability-sweep.bats:51), so `make_gnu_tool "$d" tac; grep -P x` is still dropped; narrowing only the `() {` clause cannot catch that row. Paragraph 2 also still says the row proves the narrowing "keyed on names rather than on the `() {` shape", the framing the table withdraws.
+- Regression in an unchanged section: the What bullet reads "anchored on the definition form rather than the `() {` shape", which revised AC6 withdraws. Open question 3 is answered by AC6's table but left open.
+- AC1b's Go justification is incomplete. tools/go.mod requires one module (BurntSushi/toml v1.3.2), not gopkg.in/yaml.v3, so "no third network fetch" and AC2's "exactly two fetches" are wrong unless module-proxy fetches are excluded and the go.sum pin is required.
+- AC3's scan-error contract never says it holds identically under bash, which is the hard half. Under bash an unreadable parent already yields a literal unmatched glob, the guard skips it and `pm_next_id` returns `0001`, so `null_glob` alone fixes nothing. Without an explicit readability check, AC4's parity rows on a mode-000 fixture agree on the wrong answer and pass.
+- AC3's `orch_find_member_spec` row does not separate the two operands; unreadable `specs/` and unreadable `specs/.archive/` are independent failures.
+- Why (1) still says the separate check "encodes retirement as a repo decision", contradicting AC1a's prospective framing.
 
 Suggestions:
-- Re-key row 2 as `ws_detect_members` and grep every row, task and guard for any other non-name key.
-- State that each site's absent/empty/unreadable contract is identical in both shells, and add an unreadable-parent fixture to the AC4 parity rows for the two id allocators.
-- Define "adjacent comment" in AC1a as an exact position.
-- Name the YAML parser and how it is provisioned, or move the parsed-YAML checks into `lint.yml`.
-- Require the `null_glob` setopt to come BEFORE the loop in the enclosing function, so a mutant with the setopt after the loop goes red.
-- AC4 still says "each converted function", a leftover from the rejected find conversion. Say "each fixed function".
+- Choose one rule for AC6: anchor the builder clause so it exempts only the builder-call fragment, or drop the same-line row. Add the four round-3 fixtures verbatim; fix the What bullet; close Open question 3.
+- State in AC1b that yaml.v3 is a new go.sum-pinned module and count it in AC2's budget or justify excluding it.
+- Add to AC3: outcomes identical under bash and zsh, enforced by an explicit readability test before the loop, not by `null_glob`. Split the `orch_find_member_spec` row.
+- Open round-3 nits: define "adjacent comment" exactly; "each converted function" to "each fixed function" in AC4; add `[ -d ]` plain-file filtering to the guard-retention rationale; extend `local_options` restore rows to the error-return path.
+- AC6a has a garbled join ("`ci.yml` is untouched. The **The `paths-ignore` stance…").
 
-Checked and holding (per claude-p): the nine `runs-on` labels, the AC1a version-pin policy, both `${matches[0]}` sites, the comment-only prose-exclusion targets, the moved sites (`:1885`/`:1893`, `:156`), and the `ci.yml` triggers that force a separate `lint.yml`. No regression found in AC2, AC5, AC6 or AC7.
+Violations: guardrail none; convention none. Note: claude-p's `payload_sha256` is empty with a `reference_access_failures` entry (cli-mode inline delivery, no payload file to hash); the orchestrating session reports both reviewers attested OK.
 
 ## Synthesis
 
-**Verdict: changes-requested. The spec stays `draft` and is not promoted. A revision 4 is required.**
+**Verdict: changes-requested. Quorum 1 is not met (no approvals). The spec stays `draft`. A revision 5 is required.**
 
-**Why quorum was met yet the spec is not promoted.** Quorum is 1, and claude-p returned approve-with-comments, so the arithmetic rule would give approve-with-comments. The operator has ruled not to promote, and this is a deliberate hold, not a stall. The orchestrating session independently verified two of codex's four concerns as real errors in the spec, plus codex's convention violation. A spec with confirmed errors in its acceptance criteria should not be promoted because a second reviewer did not find them. Neither reviewer reported a guardrail violation. Codex reported one convention violation, and it is confirmed. The frontmatter verdict records the operator's ruling and not the arithmetic.
+**Improvement this round: zero violations.** Both reviewers reported empty `guardrail_violations` and empty `convention_violations`. Round 3's conventions.md:675 violation is resolved by the new numbered AC6b amendment; claude-p checked its wording against conventions.md (the `find` + here-doc + `LC_ALL=C sort` text and the `review_subagent_active_list` reference). Both reviewers also confirm as fixed: Why (2) now keys `ws_detect_members`, AC3's per-site table and setopt-before-loop placement, AC6a's explicit no-`paths-ignore` stance, and the named Go parser.
 
-**The disagreement is the signal.** claude-p approved in the same round in which codex found two confirmed spec errors. claude-p's own review did catch one of them (`init_*`), but it classed it as a precision comment and did not examine AC6's behaviour against the real tree. Codex executed the existing `gnu_form_pattern` against the real fixtures. Do not read claude-p's "nothing previously approved is contradicted" as clearance for AC6. The same pattern held in round 2, where claude-p's check of the eight glob sites did not reach the `${matches[0]}` defect.
+**Headline: a defect class the spec's own parity harness cannot see (finding 4).** The spec's central thesis is that bash/zsh divergence must be caught by a parity harness. An unreadable parent makes `pm_next_id` return `0001` with rc=0 under bash (measured, uid 1000, orchestrator-verified). `null_glob` yields the identical wrong answer under zsh. Both shells agree, so AC4's parity row passes while both are wrong. A parity oracle cannot detect a defect the two shells share. This is a correctness defect independent of the zsh work (it can collide ids), and claude-p flagged it as the hard half of AC3. It needs an explicit readability check before the loop, with expected outcomes pinned as absolute values, not as "bash equals zsh". Operator ruling: fix the two allocators only (`pm_next_id`, `arch_next_id`), where it causes real id collision, and document the other six sites as a known silent-empty limitation with a named follow-up.
 
-**CONFIRMED by the orchestrating session (must be fixed):**
-1. **Why (2) site table, `init_*`.** The enclosing function is `ws_detect_members` (declared `commands/init.lib.sh:171`, glob at :174). This is a wildcard placeholder in the table whose stated purpose is keying by function name. Raised by both reviewers.
-2. **AC6 "anchored on the function-DEFINITION form" would break the sweep.** `tests/hooks/tests-portability-sweep.bats`'s `mention_only_filter` has two clauses, a `\(\)[[:space:]]*\{` shape clause and an unanchored builder-NAME clause. The builder exemptions cover invocations, not definitions: `no-gnu-userland.bats:176` is `make_gnu_tool "$FIX/extra" tac`, and `spec-review-payload.bats:505` is `make_digest_tool "$TEST_DIR/gnu" sha256sum "$GNU_HEX"`. Anchoring on the definition form drops their exemption and turns the real tree red, so AC6 contradicts its own stay-green clause. Raised by codex only, and confirmed by both codex's execution and the orchestrator.
-3. **Convention violation.** `.speccraft/conventions.md:675` prescribes "Enumerate with `find` fed through a here-doc ... with LC_ALL=C sort" for this exact unmatched-glob hazard. AC3 now rejects that idiom with no amendment. The operator has ruled that the amendment must be a numbered AC.
+**CONFIRMED (orchestrator-verified):**
+1. AC6 still contradicts itself (both reviewers, independently). The builder clause at tests-portability-sweep.bats:51 is a whole-line `grep -vE`, so `make_gnu_tool "$d" tac; grep -P x` stays suppressed and narrowing only the `() {` clause cannot catch the case AC6 calls discriminating. Two formulations have failed: "definition form" (reds the real tree) and "unanchored by position" (cannot catch the case). Operator ruling: COMMAND-POSITION anchoring.
+2. AC1b/AC2 fetch accounting is wrong. tools/go.mod requires exactly one module (github.com/BurntSushi/toml v1.3.2), declares no gopkg.in/yaml.v3, and tools/ has no vendor directory.
+3. AC3's "treat as no outputs to compare" would weaken `review_hash_compare_outputs`, which returns 2 with an explicit error on an absent round dir. That guard prevents false quorum.
+4. The unreadable-parent allocator defect above (bash `0001`, rc=0; zsh identical).
+5. Regressions in UNCHANGED sections (claude-p; fully confirmed by the orchestrator, both halves):
+   - The What bullet (spec.md lines 220-221) still prescribes "Narrow `mention_only_filter` to the fixture-builder names, anchored on the definition form rather than the `() {` shape". Revised AC6 withdraws exactly this wording, and it would red the real tree. Because the section is unchanged, a scoped `--diff` round did not surface it. Codex's "reconcile the unchanged What bullet" points at the same place.
+   - Open question 3 is answered by AC6's table but left open.
+   - Why (1) line 63 still says the policy check "encodes retirement as a repo decision", contradicting AC1a's prospective framing.
+6. `orch_find_member_spec` (commands/arch/orchestrate.lib.sh:245, `for d in "$root"/specs/*/ "$root"/specs/.archive/*/`) has two independent parent directories in one loop. A single "error" cell lets an implementation check only one parent, so AC3 must require independent active and archive scan failures (codex and claude-p both raised it). AC4's empty-directory-only parity is also confirmed insufficient.
 
-**NOT yet verified (reviewer claims, treat as likely but unconfirmed):**
-- codex: AC3 leaves absent, empty and unreadable parent contracts unspecified for the six non-allocator functions (including the `orch_find_member_spec` absent-versus-unreadable-archive case).
-- codex: AC6a asserts a `paths-ignore` stance but never specifies it.
-- claude-p (reasoned, probe blocked by the sandbox): the AC3 fail-closed rule changes bash behaviour too, so it must apply to both shells or the AC4 parity rows disagree on an unreadable fixture.
-- claude-p: the guard-retention rationale is incomplete (`[ -d ]` also filters plain files).
-- claude-p: the YAML parser is unnamed in AC1b/AC6a.
-- claude-p: a `null_glob` setopt placed after the loop passes a "present in the function" guard.
+**Verification-method note.** The orchestrator's first check of finding 5 returned a false negative. The phrase "anchored on / the definition form" is wrapped across a line break, so a single-line grep could not match it. This is the recorded line-based-grep-over-wrapped-prose failure class, and it hit the check of a reviewer's claim. A reviewer's claim about wrapped prose should be re-checked with a wrap-aware match, not dismissed on a clean line grep. The same hazard applies to any revision 5 guard that greps the spec for withdrawn wording.
 
-**Previously raised findings now resolved (codex):** the prospective version-pin policy, the AC2 CLI pin and positive validation evidence, cross-tree adoption ambiguity, the AC3a single-match and multi-match coverage, the AC4 output-capture requirements, and the separate lint workflow. claude-p independently confirmed the nine labels, both `${matches[0]}` sites and the `ci.yml` triggers.
+**Smaller items (reviewer-raised, not independently verified):**
+- AC6 paragraph 2's "keyed on names rather than on the `() {` shape" wording, and AC6a's garbled "The **The" join (claude-p).
+- AC3's guard-retention rationale is wrong. `-e` accepts directories; the allocators' `-d` guards reject matching plain files (both reviewers).
+- Define "adjacent comment/justification" as an exact position; AC4 "each converted function" to "each fixed function"; extend `local_options` restore rows to error returns.
 
-Single-vendor note: the round report supplied no `single_vendor_approval` line, so the field is omitted from the frontmatter. The only approval this round is from claude-p (anthropic).
+Single-vendor note: no approvals this round, and the round report supplied no `single_vendor_approval` line, so the field is omitted.
 
-**Action:** Revise the spec to revision 4, in this order.
-1. Fix AC6. Distinguish builder invocations from definitions. Keep both `mention_only_filter` clauses working so `no-gnu-userland.bats:176` and `spec-review-payload.bats:505` stay exempt, and keep a GNU form later on the same line detectable. Add the four planted fixtures (invocation passes; invocation followed by `; grep -P x` fails; a definition with a GNU body fails; `f() { grep -P x; }` fails). Prove the real tree stays green.
-2. Replace `init_*` with `ws_detect_members` in the Why (2) site table. Grep every row, task, parity row and guard for any other non-name or wildcard key.
-3. Add a numbered AC that amends the `conventions.md:675` unmatched-glob convention to permit a function-scoped `null_glob`. Include a test for caller-option restoration on success and error returns.
-4. Add a per-function scan-contract table to AC3 (missing, empty, unreadable parent, independent active and archive failures) covering all eight functions. State that the contract is identical in bash and zsh, and add an unreadable-parent fixture to the AC4 parity rows for `pm_next_id` and `arch_next_id`. Include the `orch_find_member_spec` absent-versus-unreadable-archive case.
-5. Specify the `paths-ignore` decision for `lint.yml` for push and pull_request, and assert it from parsed YAML (AC6a).
-6. Name the YAML parser and how it is provisioned in the bats lane (AC1b, AC6a), or move those checks into `lint.yml`.
-7. Smaller edits: add a guard that `null_glob` precedes the loop; correct the guard-retention rationale to include the plain-file filter; define "adjacent comment" as an exact position in AC1a; change "each converted function" to "each fixed function" in AC4; align Why (1) with AC1a.
+**Action:** Revise to revision 5, in this order.
+1. Fix AC6 with command-position anchoring: exempt only the builder-call fragment (up to the first `;`, `&&` or `|`) and re-test the remainder. Add the four fixtures verbatim: bare invocation passes; invocation followed by `; grep -P x` fails; `make_gnu_tool() { grep -P x; }` fails; `f() { grep -P x; }` fails. Add `my_make_gnu_tool grep -P x` as a look-alike. Prove the real tree stays green (`no-gnu-userland.bats:176`, `spec-review-payload.bats:505`). Fix paragraph 2's framing, rewrite the What bullet (spec.md 220-221) to command-position anchoring, and close Open question 3.
+2. Fix AC3/AC4 for the unreadable-parent class. Add an explicit readability check before the loop in `pm_next_id` and `arch_next_id` only. Pin the expected outcome as an absolute (error, not `0001`) in each shell, not as parity. Document the other six sites as a known silent-empty limitation with a named follow-up. Split `orch_find_member_spec` into active-unreadable and archive-unreadable, including an unreadable archive with an active match.
+3. Restore the `review_hash_compare_outputs` absent-round-dir error (rc 2). Add separate missing-dir and empty-dir controls.
+4. Correct AC1b and AC2. State that yaml.v3 is a new go.sum-pinned module fetched by `go mod download`, and either count it in the fetch budget or justify the exclusion. Include a cold-cache proof.
+5. Align Why (1) (line 63) with AC1a's prospective framing, and define the adjacent justification's exact position.
+6. Smaller edits: guard rationale (`-e` vs `-d` plain-file filtering), AC4 wording, `local_options` error-path restore rows, AC6a garbled join.
 
-Before re-review, run a scoped `--diff` round with the prior review.md passed via `--inline`.
-reviewed_sha256: 8d6405b640b6bfe703fc618582d2005a6845992ef9ea31e9256809ec11b37463
+Run a scoped `--diff` round next, with this review.md passed via `--inline`.
+reviewed_sha256: 1f5a0deac9002875b2c1fcf67f179c889551672eaa71e6e4958e1a48517bab37
