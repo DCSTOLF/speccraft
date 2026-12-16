@@ -207,8 +207,10 @@ A hermetic lint job, plus the fixes it would have caught.
   and `claude plugin validate`. A separate file because the lint must run on
   **feature-branch pushes**, and widening `ci.yml`'s trigger would drag the
   macOS and devcontainer jobs onto every push (AC6a). No macOS runner, no
-  credentials; **two** network fetches, both pinned: the linter and the
-  `claude` CLI.
+  credentials. Provisioning is **two pinned binary fetches** — `actionlint`
+  and the `claude` CLI — **plus Go modules via `go mod download`** (AC1b). The
+  module fetch is not new: `tools/` already requires `BurntSushi/toml`, and
+  `actions/setup-go` caches it.
   The two label checks stay distinct on purpose: `actionlint` owns *"is this
   label known?"*, the policy check owns *"may this repo pin a version at
   all?"*. **Neither detects a retirement** — see Why (1) and AC1a; the policy
@@ -245,7 +247,14 @@ A hermetic lint job, plus the fixes it would have caught.
    binary: an unpinned upgrade silently changes what this AC tests.
 
 1a. **A local `runs-on` POLICY check forbids a VERSION-PINNED runner label
-   unless an adjacent comment justifies the pin.** This replaces revision 2's
+   unless an adjacent comment justifies the pin.** **"Adjacent" is an EXACT
+   position, not a vibe:** the justification is a `#` comment on the line
+   **immediately preceding** the `runs-on:` line, or a trailing `#` comment on
+   the `runs-on:` line itself. Nothing else counts — a justification elsewhere
+   in the job, or in the workflow header, does not satisfy it, because a
+   position-free rule degenerates into "some comment exists somewhere in the
+   file". Fixtures pin both accepted positions and at least one rejected one
+   (a comment two lines above). This replaces revision 2's
    retired-label list, which review round 2 showed defeats itself: a hand-kept
    list only learns of a retirement **after someone adds the entry**, and that
    happens after the outage — so on 2026-09-30 it would have been **exactly as
@@ -331,9 +340,16 @@ A hermetic lint job, plus the fixes it would have caught.
 
    **The `claude` CLI is PINNED, for the same reason AC1 pins `actionlint`:**
    the oracle is output text, so a CLI upgrade that rewords or drops the
-   warning silently changes what this gate tests. The job therefore makes
-   **two** network fetches — the pinned linter and the pinned CLI — and the
-   What section says so.
+   warning silently changes what this gate tests.
+
+   **Provisioning, stated once and consistently** (rounds 4 and 5 both caught
+   revision 5 fixing this in AC1b and leaving What and AC2 contradicting it —
+   the same fix-one-site-leave-another shape as the AC6 wording): **two pinned
+   binary fetches** (`actionlint`, `claude`) **plus `go mod download`** for the
+   Go parser. A **cold-cache** row proves the job provisions from scratch — on
+   a runner with no `setup-go` cache and no pre-installed CLI — because every
+   other row here would pass on a warm runner while the job is unbuildable on a
+   cold one.
 3. **All eight glob loops become zsh-safe by making the GLOB itself null-safe,
    not by replacing the glob.** Each affected function opens with a
    shell-guarded option change — `[ -n "${ZSH_VERSION:-}" ] && setopt
@@ -359,11 +375,25 @@ A hermetic lint job, plus the fixes it would have caught.
      dead on the unmatched path, but they remain the defence against a path
      that matched and then vanished between glob expansion and loop body — a
      real TOCTOU window, since the round dirs and spec dirs these loops walk are
-     mutated by concurrent commands. They also still do real filtering work:
-     `consolidate_existing_domains`'s `-e` and
-     `review_hash_compare_outputs`'s `-f` reject a **directory** named
-     `*.md`/`*.out`, which `null_glob` happily matches. Removing eight guards is
-     a second change this spec is not making.
+     mutated by concurrent commands.
+
+     They also still do real filtering work — **but not uniformly, and
+     revision 5 got this wrong.** Measured:
+
+     | guard | on a mismatched node type | filters? |
+     |---|---|---|
+     | `-f` (`review_hash_compare_outputs`) | a **directory** named `*.out` | ✅ rejects |
+     | `-d` (`pm_next_id`, `arch_next_id`, …) | a **plain file** named `NNNN-x` | ✅ rejects |
+     | `-e` (`consolidate_existing_domains`) | a **directory** named `*.md` | ❌ **accepts it** |
+
+     Revision 5 claimed the `-e` guard rejects a directory named `*.md`. It does
+     not: `-e` is true for a directory. The honest statement is that `-f` and
+     `-d` filter by node type and `-e` does not filter at all beyond existence —
+     so `consolidate_existing_domains` would happily treat a directory named
+     `x.md` as a domain file. Removing or strengthening the guards is a second
+     change this spec is not making; stating their actual effect correctly is
+     not optional, because "the guards still earn their keep" was the argument
+     for retaining all eight.
    - **`local_options` must be proven to RESTORE the caller's options.** The
      whole safety argument for changing a shell option inside a library
      function is that the change does not escape, and nothing currently asserts
@@ -373,6 +403,14 @@ A hermetic lint job, plus the fixes it would have caught.
      guard also pins **placement**: the `setopt` must precede the loop in the
      same function, since a `local_options` in a *different* function restores
      before the loop ever runs and would look correct while doing nothing.
+
+     ⚠ The restore rows must also cover the **error-return paths**, not just a
+     clean fall-through. `sync_resolve_design_dir` and `orch_find_member_spec`
+     both `return` non-zero from inside the function (ambiguity, read failure,
+     and now the new readability check), and an option that restores only on the
+     success path leaks `null_glob` into the caller on exactly the runs where
+     something already went wrong — the hardest case to notice and the one most
+     likely to change a caller's later behaviour.
    - **A SCAN ERROR must not read as "nothing found".** With `null_glob`, an
      unreadable parent directory and an empty one both produce zero iterations,
      so `pm_next_id`/`arch_next_id` would allocate `0001` on a permissions
@@ -382,16 +420,57 @@ A hermetic lint job, plus the fixes it would have caught.
      undefined). Each of the eight rows fixes the outcome for an **absent**
      parent, an **empty** parent, and an **unreadable** parent:
 
-     | function | absent parent | empty parent | unreadable parent | fixed here? |
+     **Every cell below is MEASURED, not inferred.** Revisions 4 and 5 each put
+     an unmeasured cell in this table and each was wrong; the measurements are
+     recorded beside the claims.
+
+     | function | absent parent | empty parent | unreadable parent (**measured**) | fixed here? |
      |---|---|---|---|---|
-     | `pm_next_id`, `arch_next_id` | `0001` (documented: "absent or empty") | `0001` | **fail closed — never allocate** | ✅ **YES** |
-     | `sync_resolve_design_dir` | existing "no design dir" error | same error | silently the same error | documented |
-     | `orch_find_member_spec` — `specs/` operand | empty, exit 0 | empty, exit 0 | silently empty | documented |
-     | `orch_find_member_spec` — `specs/.archive/` operand | empty, exit 0 (**archive absent is NORMAL**) | empty, exit 0 | silently empty | documented |
-     | `ws_detect_members` | empty member list | empty member list | silently empty | documented |
-     | `consolidate_existing_domains` | empty set | empty set | silently empty | documented |
-     | `consolidate_backfill_candidates` | empty set | empty set | silently empty | documented |
-     | `review_hash_compare_outputs` | **`return 2` + explicit error — UNCHANGED** | no outputs to compare | `return 2` | **preserved** |
+     | `pm_next_id`, `arch_next_id` | `0001` (documented: "absent or empty") | `0001` | **`0001`, rc=0 — allocates a COLLIDING id** | ✅ **YES** — fail closed |
+     | `orch_find_member_spec` — `specs/` operand | empty, exit 0 | empty, exit 0 | **hides a match → false zero / false single** | ✅ **YES** — per operand |
+     | `orch_find_member_spec` — `specs/.archive/` operand | empty, exit 0 (**archive absent is NORMAL**) | empty, exit 0 | **returns `0001-a` rc=0, HIDING a ≥2 ambiguity** | ✅ **YES** — per operand |
+     | `sync_resolve_design_dir` | "no design dir" error | same error | **errors, but MISATTRIBUTES the cause** (`sync: no design dir for 0003`) | deferred — **0057** |
+     | `ws_detect_members` | empty member list | empty member list | rc=0, silently empty | deferred — **0057** |
+     | `consolidate_existing_domains` | empty set | empty set | rc=0, silently empty | deferred — **0057** |
+     | `consolidate_backfill_candidates` | empty set | empty set | rc=0, silently empty | deferred — **0057** |
+     | `review_hash_compare_outputs` | **`return 2` + explicit error** | rc=0, no outputs to compare | **rc=0 SILENTLY — a vacuous guard pass** | deferred — **0057** |
+
+     ⚠ **`orch_find_member_spec` is IN SCOPE, and revision 5's reason for
+     deferring it was a premise that measurement destroyed.** Revision 5 said
+     the non-allocator sites "degrade to a silent empty result, which is wrong
+     but not destructive". Measured, with an `informed-by: [design/0003]`
+     fixture present in **both** trees:
+
+     - archive readable → `orchestrate: ambiguous adoption: 2 member specs
+       back-reference design/0003` — correctly refuses.
+     - archive **unreadable** → returns `0001-a`, **rc=0**. The ambiguity is
+       silently hidden and the conductor **adopts a member spec the function
+       exists to reject**.
+
+     That is data corruption by the same standard used to justify fixing the
+     allocators, and Why (2a) already said an empty result here makes the
+     conductor double-allocate. The function's own doc comment promises *"a
+     get-frontmatter READ failure on any candidate → error (never a false
+     zero-match)"* — it guards an unreadable spec **file** and not an
+     unreadable parent **directory**, so the stated invariant is already false
+     for a mechanism its author anticipated one case away.
+
+     Because the loop has **two operands**, the readability check is **per
+     operand**. Required rows, each asserting an **absolute** outcome: archive
+     unreadable with a back-reference in both trees → **refuse**, never
+     `0001-a`; active tree unreadable → refuse; both unreadable → refuse; and
+     the normal case — archive **absent** → still empty/exit 0, so the fix does
+     not turn a routine host-repo layout into an error.
+
+     ⚠ **`review_hash_compare_outputs`: revision 5's cell was FALSE.** It
+     claimed `return 2` on an unreadable dir and called it "preserved". Only the
+     **absent** case was ever verified. Measured: `[ -d "$dir" ]` succeeds on an
+     unreadable directory, so the function proceeds, the glob yields nothing,
+     and it reports *"all outputs distinct"* at **rc=0** — a **vacuous pass of
+     the false-quorum guard**, the wrong answer wearing the right answer's
+     clothes. The absent-case `return 2` **is** preserved; the unreadable case
+     is a **known defect, explicitly deferred to 0057**, and the spec says so
+     rather than implying the guard is sound.
 
      ⚠ **`review_hash_compare_outputs` keeps its `return 2`.** Revision 4's
      table said "treat as no outputs to compare", which round 4 showed would
@@ -408,11 +487,13 @@ A hermetic lint job, plus the fixes it would have caught.
      and claim both. Note the asymmetry: an **absent** archive is normal, an
      **unreadable** one is not.
 
-     **Only the two ALLOCATORS are fixed here** (operator ruling), because
-     theirs is the cell where the wrong answer **corrupts data**: the allocated
-     id collides with every existing brief/design. The other six degrade to a
-     silent empty result, which is wrong but not destructive; each is recorded
-     as a known limitation with a named follow-up spec, not left implied.
+     **THREE sites are fixed here** — `pm_next_id`, `arch_next_id` and
+     `orch_find_member_spec` — because in each the wrong answer **corrupts
+     data**: a colliding allocated id, or an adopted member spec that should
+     have been refused. The remaining five are deferred to **spec 0057**, and
+     they are NOT one behaviour: one misattributes its error, one is a vacuous
+     guard pass, three are genuinely silent-empty (see the measured column).
+     Saying "silent empty" of all of them was wrong in three distinct ways.
 
      Each allocator needs an unreadable-parent fixture (mode `000`), **shown to
      fail before the fix**. ⚠ `chmod 000` does not restrict **root**, so the row
@@ -516,9 +597,13 @@ A hermetic lint job, plus the fixes it would have caught.
    a separate `tac` shadow of its own. The discriminating case is therefore
    neither a harmless builder fixture nor an unrelated one-liner, but **a real
    GNU-only execution sharing a line with an exempt builder name** — that is
-   the row that proves the narrowing keyed on names rather than on the `() {`
-   shape. The exempt set is an enumerated, commented list, and a row asserts
-   that a name NOT on it is not exempted by resembling one.
+   the row that proves **both** changes landed: the `() {` clause narrowed AND
+   the builder names anchored to command position. (Revision 5 left this
+   sentence saying the narrowing was "keyed on names rather than on the `() {`
+   shape" — the rev-3 framing, which the table below withdraws. It is neither
+   one nor the other: it is both.) The exempt set is an enumerated, commented
+   list, and a row asserts that a name NOT on it is not exempted by resembling
+   one.
 
    ⚠ **Revision 3 said the exclusion should be "anchored on the
    function-DEFINITION form". That was WRONG and is withdrawn** — round 3
@@ -555,10 +640,45 @@ A hermetic lint job, plus the fixes it would have caught.
    every other command on the line is scanned on its own. That keeps both
    verified real-tree invocations exempt (`make_gnu_tool "$FIX/extra" tac`,
    `make_digest_tool "$TEST_DIR/gnu" sha256sum "$GNU_HEX"`) while catching a
-   GNU execution that merely *shares* their line. Pinned by a **four-way**
-   fixture set: builder-only (exempt), builder + GNU execution on one line
-   (**caught**), GNU execution alone (caught), and a non-builder whose name
-   merely resembles a builder (caught).
+   GNU execution that merely *shares* their line.
+
+   **"Command position" is DEFINED, not left to intuition**, since an
+   under-specified anchor is how both previous formulations failed. A builder
+   name is in command position when it is the command word of a simple
+   command — i.e. at the start of the line, or immediately after `;`, `&&`,
+   `||`, `|`, `(` or `do`/`then`/`else`. It is **NOT** in command position
+   inside `$(…)` command substitution (`$(make_bsd_path …)`), and the
+   definition must state how it treats an **env-var prefix**
+   (`FOO=1 make_gnu_tool …`) and a **`run` wrapper** (`run make_gnu_tool …`),
+   both of which occur in this suite. Each of those forms gets a fixture.
+
+   Pinned by a **six-way** fixture set — revision 5 listed four and dropped the
+   two that matter most:
+
+   | # | fixture | expected |
+   |---|---|---|
+   | 1 | builder call only — `make_gnu_tool "$d" tac` | exempt |
+   | 2 | builder call **+ a GNU execution on the same line** — `make_gnu_tool "$d" tac; grep -P x` | **CAUGHT** |
+   | 3 | GNU execution alone | caught |
+   | 4 | non-builder whose name merely *resembles* a builder | caught |
+   | 5 | **builder DEFINITION with a GNU body** — `make_gnu_tool() { grep -P x; }` | **CAUGHT** |
+   | 6 | **`for t in a b; do grep -P x "$t"; done`** | **CAUGHT** |
+
+   Rows 5 and 6 are the ones both reviewers demanded and revision 5 omitted:
+
+   - **Row 5 is where the two clauses MEET** — a builder name at the start of a
+     definition whose body is a real GNU execution. It is the only fixture that
+     tests the narrowed `() {` clause and the command-position anchor together,
+     and the real tree has builder definitions on their own lines
+     (`no-gnu-userland.bats:31,52,77`, `spec-review-payload.bats:480`), so
+     over-exempting it is easy and would look correct.
+   - **Row 6 exists because `for t in ` is in the SAME whole-line alternation**
+     — verified verbatim at `tests-portability-sweep.bats:51`:
+     `grep -vE "make_gnu_tool|make_bsd_path|make_versioned_tool|make_digest_tool|for t in "`.
+     So `for t in a b; do grep -P x "$t"; done` is **still swallowed after the
+     command-position change**, because `for t in ` is not a builder name and
+     the re-anchoring never touches it. It is the same blindness class AC6
+     exists to close, found in the clause AC6 was already rewriting.
 
    The exempt builder set stays an enumerated, commented list, and a row
    asserts a name NOT on it is not exempted by resembling one.
@@ -580,7 +700,8 @@ A hermetic lint job, plus the fixes it would have caught.
    `ci.yml`'s `push` trigger to every branch would also run the **macOS and
    devcontainer** jobs on every feature push, which is precisely the
    credential- and runner-expensive surface this repo keeps gated. A new
-   `lint.yml` carries the hermetic checks; `ci.yml` is untouched. The
+   `lint.yml` carries the hermetic checks; `ci.yml` is untouched.
+
    **The `paths-ignore` stance, stated rather than merely promised** (round 3
    caught revision 3 claiming it was explicit while never giving it):
    `lint.yml` carries **no `paths-ignore` at all**, so a specs-only push and a
@@ -648,16 +769,31 @@ A hermetic lint job, plus the fixes it would have caught.
   in zero domain files). That is a `/speccraft:sync` backfill, not a lint.
 - Fixing the **one-line-function blindness in any sweep other than**
   `tests-portability-sweep.bats`.
-- **Readability checks for the six NON-allocator enumeration sites.** An
-  unreadable parent makes each return a silent empty result (see AC3's table),
-  which is wrong but not destructive — unlike the allocators, where it
-  **corrupts data** by allocating an id that collides with every existing
-  brief or design. The allocators are fixed here; the other six are an owed
-  follow-up spec. Recorded rather than implied, because the defect is now
-  measured and a reader of AC3's table would otherwise assume all eight were
-  covered. ⚠ The follow-up must note that `null_glob` does **not** help here in
-  either shell: bash already yields a literal unmatched glob that the existing
-  guard skips, so this is a correctness gap, not a portability one.
+- **Readability checks for the FIVE remaining enumeration sites — owed to
+  spec 0057.** Three sites are fixed here (`pm_next_id`, `arch_next_id`,
+  `orch_find_member_spec`), because in those the wrong answer corrupts data.
+  The five deferred ones do **not** share a single behaviour, and revision 5's
+  blanket "silent empty, wrong but not destructive" was wrong in three ways
+  (all measured, see AC3's table):
+
+  | deferred site | measured unreadable-parent behaviour |
+  |---|---|
+  | `sync_resolve_design_dir` | errors, but **misattributes the cause** — reports `no design dir` for an unreadable parent |
+  | `review_hash_compare_outputs` | **rc=0 silently** — a vacuous pass of the false-quorum guard |
+  | `ws_detect_members` | rc=0, silently empty |
+  | `consolidate_existing_domains` | rc=0, silently empty |
+  | `consolidate_backfill_candidates` | rc=0, silently empty |
+
+  ⚠ Spec 0057 must note that **`null_glob` does not help any of these, in
+  either shell**: bash already yields a literal unmatched glob the existing
+  guard skips, so this is a **correctness** gap, not a portability one — which
+  is precisely why it cannot ride AC3's shell-portability rows.
+
+  ⚠ It must also carry the **partial-result** case, which is the subtle half:
+  an unreadable parent that hides *some* matches while others are found is not
+  "empty" at all, and it is how `orch_find_member_spec` turned a ≥2 ambiguity
+  into a confident single answer. The same shape can affect any site whose
+  result is an aggregate.
 
 ## Open questions
 
