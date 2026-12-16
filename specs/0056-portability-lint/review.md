@@ -3,95 +3,92 @@ spec: "0056"
 reviewers: [codex, claude-p]
 quorum: 1
 verdict: changes-requested
-generated: 2026-12-15T00:00:00Z
+generated: 2026-12-16T00:00:00Z
 ---
 
-# Cross-model review — 0056
+# Cross-model review — 0056 (round 3, scoped --diff)
 
 ## Reviewers
 
 | Agent | Verdict | Mode | Model | Vendor |
 |---|---|---|---|---|
 | codex | changes-requested | cli | inherit | openai |
-| claude-p | changes-requested | cli | inherit | anthropic |
-
-Mode and model come from `.speccraft/agents.toml`; vendor is derived from each agent's `cmd` by `review_finalize_round`, which refuses a staged synthesis whose table disagrees with the registry.
+| claude-p | approve-with-comments | cli | inherit | anthropic |
 
 ## codex
 
 **Verdict:** changes-requested
 
 Concerns:
-- AC3 describes active-before-archive traversal as a winner-selection rule. `orch_find_member_spec` rejects multiple matching back-references, including matches across both trees. Implementing the stated precedence would weaken crash-safe adoption.
-- AC3 requires per-site scan contracts but does not state the outcomes for missing parents, empty parents, scan failures or symlinks at each site.
-- AC5 needs explicit successful single-match parity assertions. `sync_resolve_design_dir` and `orch_find_member_spec` both use `${matches[0]}`, which fails under zsh with nounset even when enumeration succeeds.
-- AC2 has no sufficient positive evidence of successful validation. Echoing the path and exit zero admits a silent or wrong-target validator.
-- AC1a does not define handling of arrays, matrix expressions, dynamic expressions or unsupported YAML forms in `runs-on`.
-- The hermetic job allows network only for the pinned linter, but the spec does not say how the Claude CLI is provisioned or kept reproducible.
+- AC6's definition-only builder exemption contradicts its own real-tree-green requirement. The existing GNU-form pattern matches legitimate builder invocations (`no-gnu-userland.bats:176`, `spec-review-payload.bats:505`), and neither is a function definition.
+- AC3 still leaves the absent, empty and unreadable parent contracts to the implementation for the six non-allocator functions. For example, `orch_find_member_spec` must tell an absent optional archive from an unreadable archive that may hold adoption candidates.
+- AC6a promises an explicit `paths-ignore` stance but never specifies one (whether specs-only feature pushes or PRs must run lint).
+- Why (2) names the `init.lib.sh` site as `init_*`. The actual function is `ws_detect_members`, which undermines the function-name-keyed coverage requirement.
 
 Suggestions:
-- Keep adoption ambiguity errors and add a regression fixture with matching active and archived back-references, including the same spec ID.
-- Add a per-site acceptance matrix (eligible entries, symlinks, absent and empty parents, scan errors, ordering, return values).
-- Require non-empty successful controls under both shells with exact expected output, separate stderr, in-shell status and the survival marker, for single-match and multi-match cases.
-- Pin the Claude CLI and require a recognized success result from the intended target. Add silent-success, wrong-target and invocation-failure controls.
-- Define the supported `runs-on` grammar and require explicit failure for forms the checker cannot resolve.
-- Move the resolved feature-branch trigger requirement into numbered ACs and preserve the credential-gated job boundaries.
+- In AC6, distinguish builder invocations from definitions. Exempt only the harmless fragment and test that a later GNU-only execution on the same line is still caught. Fixtures: `make_gnu_tool "$dir" tac` passes; `make_gnu_tool "$dir" tac; grep -P x` fails; `make_gnu_tool() { grep -P x; }` fails; `f() { grep -P x; }` fails.
+- Add a compact per-function scan-contract table (missing, empty, unreadable parent, including independent active and archive scan failures).
+- State the lint workflow's `paths-ignore` decision for both events and assert it from parsed YAML.
+- Replace `init_*` with `ws_detect_members` everywhere.
+- Explicitly amend the existing unmatched-glob convention to permit function-scoped `null_glob`, and test caller-option restoration on success and error returns.
+- Align Why (1) with AC1a (prevent unjustified pins, not encode retirement).
+
+Convention violation (surfaced regardless of quorum):
+- "A sourced lib must behave identically under bash and zsh": the existing unmatched-glob convention prescribes `find` fed through a here-doc. The What section's second bullet and AC3 reject that idiom with no corresponding amendment.
 
 ## claude-p
 
-**Verdict:** changes-requested
+**Verdict:** approve-with-comments
 
 Concerns:
-- AC1a overstates the retired-label list. A hand-kept list learns of a retirement only after someone adds it, which is after the outage. The spec rejects actionlint with this same argument (Why (1)), and it applies equally to AC1a.
-- The AC1a run over the real `.github/workflows/` tree passes trivially, because every `runs-on` is already `ubuntu-latest` or `macos-latest` (spec 0050). The spec does not say so. The recorded convention ("do not pin a runner label when the job's purpose is not tied to the label's version") points to forbidding unjustified version pins.
-- AC1a does not say how `runs-on` values are found. A line grep misses `${{ matrix.os }}`, array forms and `group:`/`labels:` mappings.
-- The feature-branch trigger requirement exists only in resolved Open Question 1. No numbered AC asserts it. It conflicts with "all in the same job", because widening `ci.yml`'s `push` trigger would also run the macOS and devcontainer jobs on every feature push. In effect it requires a separate workflow file.
-- AC2 does not pin `claude plugin validate`, although its oracle is output text. The "no network beyond the pinned linter" statement omits the `claude` CLI fetch.
-- AC3 mandates the `find`-through-a-here-doc idiom and then spends a paragraph on the hazards it introduces (symlink narrowing, newline splitting, dotfile exclusion, order). A function-scoped `setopt local_options null_glob` under a zsh guard keeps the original glob semantics. The spec should adopt it or say why it was rejected.
-- Site line numbers have drifted: the `review.lib.sh` loop is at 1893, not 1890.
+- The site table keys the `init.lib.sh` row as `init_*`, a wildcard that matches no function. The loop at `commands/init.lib.sh:174` sits inside `ws_detect_members` (defined at :171). This breaks the rule revision 3 itself introduced (key by function name). The other seven names were checked and are correct.
+- AC3's scan-error rule (unreadable directory must not read as "nothing found") already differs from today's bash behaviour, where `pm_next_id`/`arch_next_id` allocate 0001 on an unreadable parent. The rule must hold in both shells, or AC4's parity rows will disagree on an unreadable fixture. Reasoned from glob semantics; a live probe was blocked by the sandbox.
+- AC3's reason for keeping the existing guards is incomplete. In `pm_next_id`/`arch_next_id`, `[ -d ]` also drops plain files matching `[0-9][0-9][0-9][0-9]-*`, which stays live under `null_glob`. The conclusion is right but the stated reason invites a later cleanup that would remove a filter still doing work.
+- AC1b and AC6a require checks that "parse YAML" without naming the parser. Those fixtures run in the ordinary bats lane, which also runs on macOS, so an unpinned `yq` or python import is a new portability dependency.
 
 Suggestions:
-- Split AC1a into (a) a version-pinned-label policy that fails unless an adjacent comment justifies the pin, mutation-tested both ways, and (b) the retired list kept as a regression floor only. Reword Why (1).
-- Add a numbered AC for the lint workflow triggers (push to any branch, PR to main), asserted from parsed YAML. State whether `paths-ignore` exempts specs-only pushes.
-- Key each converted site by function name in the parity rows and guard tests, with the line as a hint only.
-- At `sync.lib.sh:179`, add a positive control that `matches+=()` accumulation still runs under zsh.
-- AC6: anchor the `mention_only_filter` builder-name exclusion on the definition form, and assert that a GNU form later on a builder's `() {` line is still caught.
+- Re-key row 2 as `ws_detect_members` and grep every row, task and guard for any other non-name key.
+- State that each site's absent/empty/unreadable contract is identical in both shells, and add an unreadable-parent fixture to the AC4 parity rows for the two id allocators.
+- Define "adjacent comment" in AC1a as an exact position.
+- Name the YAML parser and how it is provisioned, or move the parsed-YAML checks into `lint.yml`.
+- Require the `null_glob` setopt to come BEFORE the loop in the enclosing function, so a mutant with the setopt after the loop goes red.
+- AC4 still says "each converted function", a leftover from the rejected find conversion. Say "each fixed function".
 
-Convention violations (reported by claude-p, surfaced regardless of quorum):
-- CI, "A job that cannot START is worse than one that is green for the wrong reason": Why (1) and AC1a present the incident as an open hazard and remedy it with a retired-label list, when the convention (already applied) forbids unjustified pins.
-- Bash, "Prove every negative assertion bites": the AC1a real-tree run is green whether or not the check works, so it needs a planted positive.
+Checked and holding (per claude-p): the nine `runs-on` labels, the AC1a version-pin policy, both `${matches[0]}` sites, the comment-only prose-exclusion targets, the moved sites (`:1885`/`:1893`, `:156`), and the `ci.yml` triggers that force a separate `lint.yml`. No regression found in AC2, AC5, AC6 or AC7.
 
 ## Synthesis
 
-Both reviewers returned changes-requested, and both attested cleanly. Quorum was not met, so status stays `draft`. Neither reviewer reported a guardrail violation. claude-p reported the two convention violations above.
+**Verdict: changes-requested. The spec stays `draft` and is not promoted. A revision 4 is required.**
 
-**Findings grouped by spec section**
+**Why quorum was met yet the spec is not promoted.** Quorum is 1, and claude-p returned approve-with-comments, so the arithmetic rule would give approve-with-comments. The operator has ruled not to promote, and this is a deliberate hold, not a stall. The orchestrating session independently verified two of codex's four concerns as real errors in the spec, plus codex's convention violation. A spec with confirmed errors in its acceptance criteria should not be promoted because a second reviewer did not find them. Neither reviewer reported a guardrail violation. Codex reported one convention violation, and it is confirmed. The frontmatter verdict records the operator's ruling and not the arithmetic.
 
-| Section | Finding | Status |
-|---|---|---|
-| AC3 | The active-before-archive "precedence" claim is false. `orch_find_member_spec` (`commands/arch/orchestrate.lib.sh:242-261`) rejects 2 or more matches as ambiguous. Implementing the claim would weaken crash-safe adoption. | Confirmed against primary source (raised by codex). |
-| AC3 and AC5 | `${matches[0]}` is a fourth zsh class, distinct from the unmatched-glob class. Bash yields the element. zsh with `-u` dies ("parameter not set"). zsh without `-u` yields empty silently. Live sites: `commands/sync.lib.sh:183` and `commands/arch/orchestrate.lib.sh:258`. `sync_resolve_design_dir` died under zsh on the success path with exactly one match. | Confirmed by measurement (raised by codex, which understated it). The empty-directory controls cannot see it. |
-| AC1a | The real-tree run is inert by construction. All nine `runs-on` values are `ubuntu-latest` or `macos-latest`. | Confirmed (raised by claude-p). |
-| AC1a | A retired-label list cannot detect a retirement, so it defeats itself by the Why (1) argument. The better mechanism is a policy that forbids unjustified version pins. | claude-p reasoning, not independently verified. It is consistent with the recorded convention. |
-| AC1a | `runs-on` discovery grammar is undefined (matrix, array, `group:`/`labels:`, dynamic expressions). | Raised by both reviewers (agreement). |
-| AC3 | The `setopt local_options null_glob` alternative. | Confirmed by measurement (raised by claude-p). Under zsh an empty directory gives zero iterations and the caller survives. A populated directory gives the correct entries. bash is unchanged. It preserves symlink following, order and dotfile exclusion, which the find/here-doc conversion puts at risk. |
-| Site table | Line numbers drift. The `review.lib.sh` site is at 1893, not 1890. | Confirmed (raised by claude-p). Key sites by function name. |
-| AC2 | The validation oracle lacks a positive success signal (codex), and the CLI is unpinned with the second network fetch unstated (both). | Raised by both reviewers (agreement). Not independently verified. |
-| Triggers | The feature-branch trigger requirement belongs in a numbered AC. | Raised by both reviewers (agreement). claude-p adds that it forces a separate workflow file, contradicting "same job". |
-| AC6 | The `mention_only_filter` builder-name exclusion is unanchored. | claude-p only, unverified. |
+**The disagreement is the signal.** claude-p approved in the same round in which codex found two confirmed spec errors. claude-p's own review did catch one of them (`init_*`), but it classed it as a precision comment and did not examine AC6's behaviour against the real tree. Codex executed the existing `gnu_form_pattern` against the real fixtures. Do not read claude-p's "nothing previously approved is contradicted" as clearance for AC6. The same pattern held in round 2, where claude-p's check of the eight glob sites did not reach the `${matches[0]}` defect.
 
-**Where the reviewers differ or pull in different directions**
-1. **Fix idiom for AC3.** codex accepts the find/here-doc idiom and asks for a per-site scan-contract matrix. claude-p wants the idiom replaced with `null_glob`, because most of that matrix exists only to manage the semantic changes the idiom causes. The measurement favors claude-p. Adopting `null_glob` also removes much of codex's scan-contract burden, though scan-error handling still needs a decision (a failed scan must not look like an empty tree and allocate `0001`).
-2. **AC1a.** codex asks the author to define coverage for the existing mechanism (grammar, unresolvable forms). claude-p asks to change the mechanism to a pinned-label policy with a justification comment, keeping the retired list as a floor only. The two are compatible. The grammar definition is needed either way.
-3. **Single-match zsh defect.** Only codex found it. claude-p's review has no counterpart, and claude-p's checks of the eight glob sites did not reach it. The author should not read claude-p's "the eight sites are real" as clearance.
+**CONFIRMED by the orchestrating session (must be fixed):**
+1. **Why (2) site table, `init_*`.** The enclosing function is `ws_detect_members` (declared `commands/init.lib.sh:171`, glob at :174). This is a wildcard placeholder in the table whose stated purpose is keying by function name. Raised by both reviewers.
+2. **AC6 "anchored on the function-DEFINITION form" would break the sweep.** `tests/hooks/tests-portability-sweep.bats`'s `mention_only_filter` has two clauses, a `\(\)[[:space:]]*\{` shape clause and an unanchored builder-NAME clause. The builder exemptions cover invocations, not definitions: `no-gnu-userland.bats:176` is `make_gnu_tool "$FIX/extra" tac`, and `spec-review-payload.bats:505` is `make_digest_tool "$TEST_DIR/gnu" sha256sum "$GNU_HEX"`. Anchoring on the definition form drops their exemption and turns the real tree red, so AC6 contradicts its own stay-green clause. Raised by codex only, and confirmed by both codex's execution and the orchestrator.
+3. **Convention violation.** `.speccraft/conventions.md:675` prescribes "Enumerate with `find` fed through a here-doc ... with LC_ALL=C sort" for this exact unmatched-glob hazard. AC3 now rejects that idiom with no amendment. The operator has ruled that the amendment must be a numbered AC.
 
-**Action:** Revise the spec to revision 3, in this order.
-1. Rewrite AC3 so that the multi-match ambiguity error in `orch_find_member_spec` is preserved across both trees. Drop the precedence claim. Add a regression fixture with matching active and archived back-references, including the same spec ID.
-2. Add the `${matches[0]}` class as a fourth zsh class. Authorize fixing `commands/sync.lib.sh:183` and `commands/arch/orchestrate.lib.sh:258`. Require successful single-match and multi-match controls under bash, zsh and zsh with `-u`, with exact output, separate stderr, in-shell status and the survival marker.
-3. Decide the AC3 idiom. Adopt a zsh-guarded `setopt local_options null_glob`, or state why it was rejected. Specify scan-error behavior so a failed scan never looks like an empty tree. Include a `matches+=()` accumulation control at `sync.lib.sh:179`.
-4. Rework AC1a. Add a version-pinned-label policy that fails unless an adjacent comment justifies the pin. Keep the retired list as a floor only. State that the real-tree run is trivially green today. Add planted positives and negatives (mutation-tested). Define the supported `runs-on` grammar and fail closed on forms that cannot be resolved. Reword Why (1).
-5. Add a numbered AC for the lint workflow triggers (push to any branch, PR to main), asserted from parsed YAML. Decide whether it is a separate workflow file, update the "same job" wording, state the `paths-ignore` stance, and preserve the credential-gated job boundaries.
-6. Tighten AC2. Pin the Claude CLI, state the second network fetch, and require a recognized success output from the intended target. Add silent-success, wrong-target and invocation-failure controls.
-7. Key the site table and the parity and guard rows by function name, with line numbers as hints only. Correct 1890 to 1893.
-8. Anchor the AC6 `mention_only_filter` builder-name exclusion on the definition form, and add a same-line GNU-form control.
-reviewed_sha256: 602b35df42f80eb33b60212c9ee17813d49db1c987b80510aee053ed082bb905
+**NOT yet verified (reviewer claims, treat as likely but unconfirmed):**
+- codex: AC3 leaves absent, empty and unreadable parent contracts unspecified for the six non-allocator functions (including the `orch_find_member_spec` absent-versus-unreadable-archive case).
+- codex: AC6a asserts a `paths-ignore` stance but never specifies it.
+- claude-p (reasoned, probe blocked by the sandbox): the AC3 fail-closed rule changes bash behaviour too, so it must apply to both shells or the AC4 parity rows disagree on an unreadable fixture.
+- claude-p: the guard-retention rationale is incomplete (`[ -d ]` also filters plain files).
+- claude-p: the YAML parser is unnamed in AC1b/AC6a.
+- claude-p: a `null_glob` setopt placed after the loop passes a "present in the function" guard.
+
+**Previously raised findings now resolved (codex):** the prospective version-pin policy, the AC2 CLI pin and positive validation evidence, cross-tree adoption ambiguity, the AC3a single-match and multi-match coverage, the AC4 output-capture requirements, and the separate lint workflow. claude-p independently confirmed the nine labels, both `${matches[0]}` sites and the `ci.yml` triggers.
+
+Single-vendor note: the round report supplied no `single_vendor_approval` line, so the field is omitted from the frontmatter. The only approval this round is from claude-p (anthropic).
+
+**Action:** Revise the spec to revision 4, in this order.
+1. Fix AC6. Distinguish builder invocations from definitions. Keep both `mention_only_filter` clauses working so `no-gnu-userland.bats:176` and `spec-review-payload.bats:505` stay exempt, and keep a GNU form later on the same line detectable. Add the four planted fixtures (invocation passes; invocation followed by `; grep -P x` fails; a definition with a GNU body fails; `f() { grep -P x; }` fails). Prove the real tree stays green.
+2. Replace `init_*` with `ws_detect_members` in the Why (2) site table. Grep every row, task, parity row and guard for any other non-name or wildcard key.
+3. Add a numbered AC that amends the `conventions.md:675` unmatched-glob convention to permit a function-scoped `null_glob`. Include a test for caller-option restoration on success and error returns.
+4. Add a per-function scan-contract table to AC3 (missing, empty, unreadable parent, independent active and archive failures) covering all eight functions. State that the contract is identical in bash and zsh, and add an unreadable-parent fixture to the AC4 parity rows for `pm_next_id` and `arch_next_id`. Include the `orch_find_member_spec` absent-versus-unreadable-archive case.
+5. Specify the `paths-ignore` decision for `lint.yml` for push and pull_request, and assert it from parsed YAML (AC6a).
+6. Name the YAML parser and how it is provisioned in the bats lane (AC1b, AC6a), or move those checks into `lint.yml`.
+7. Smaller edits: add a guard that `null_glob` precedes the loop; correct the guard-retention rationale to include the plain-file filter; define "adjacent comment" as an exact position in AC1a; change "each converted function" to "each fixed function" in AC4; align Why (1) with AC1a.
+
+Before re-review, run a scoped `--diff` round with the prior review.md passed via `--inline`.
+reviewed_sha256: 1f5a0deac9002875b2c1fcf67f179c889551672eaa71e6e4958e1a48517bab37

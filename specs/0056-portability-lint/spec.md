@@ -77,7 +77,7 @@ number.
 | function (file) | glob shape | how it defends (verified 2026-12-15) | realistic unmatched case |
 |---|---|---|---|
 | `sync_resolve_design_dir` (`commands/sync.lib.sh` ~179) | infix `"$id"-*/` | `[ -d "$m" ] && matches+=(…)` — **`&&` accumulate, no `continue`** | no design dir for that id — **the normal not-found path** |
-| `init_*` (`commands/init.lib.sh` ~174) | bare `/*` | `[ -e "$child" ] \|\| continue` | an empty workspace root |
+| `ws_detect_members` (`commands/init.lib.sh` ~174) | bare `/*` | `[ -e "$child" ] \|\| continue` | an empty workspace root |
 | `pm_next_id` (`commands/pm/new.lib.sh` ~20) | charclass `[0-9][0-9][0-9][0-9]-*` | `[ -d "$d" ] \|\| continue` | the **first brief ever** (the `max=0` branch the code explicitly anticipates) |
 | `arch_next_id` (`commands/arch/new.lib.sh` ~20) | charclass (same) | `[ -d "$d" ] \|\| continue` | the **first design ever** (same) |
 | `orch_find_member_spec` (`commands/arch/orchestrate.lib.sh` ~245) | **TWO operands** in one `for` | guards the **derived** `$spec`, never `$d` | `specs/.archive/` absent — true of most host repos |
@@ -277,6 +277,17 @@ A hermetic lint job, plus the fixes it would have caught.
    on any form it does not understand** rather than skipping it. Each handled
    form gets a fixture; the unhandled-form path gets one proving it fails
    rather than passes.
+
+   **The parser is NAMED: Go, in this repo's existing `tools/` module**, as a
+   subcommand alongside `speccraft-state`/`-guard`/`-drift`. Both reviewers
+   objected that revision 3 required YAML parsing without saying what does the
+   parsing. Go is chosen because it needs **no third network fetch** (AC2
+   already budgets exactly two, and the module is already built and tested in
+   CI), it is covered by the existing macOS Go runner, and `gopkg.in/yaml.v3`
+   gives the sequence/mapping/scalar discrimination AC1b depends on — which a
+   line grep cannot do at all. `yq` is **rejected**: it would be a third pinned
+   fetch, is not present on the macOS job, and is itself a shell-out of the
+   kind spec 0050's checksum ruling moved *away* from.
 2. **`claude plugin validate` runs in the same `lint.yml` job, and its OUTPUT
    is the oracle — never its exit status**, which is `0` whether or not it warns. A
    fixture with a bare `${CLAUDE_PLUGIN_ROOT}` placeholder makes it report, and
@@ -325,14 +336,47 @@ A hermetic lint job, plus the fixes it would have caught.
 
    - **The existing `[ -e/-d/-f ]` guards STAY.** Under `null_glob` they become
      dead on the unmatched path, but they remain the defence against a path
-     that matched and then vanished, and removing eight guards is a second
-     change this spec is not making.
+     that matched and then vanished between glob expansion and loop body — a
+     real TOCTOU window, since the round dirs and spec dirs these loops walk are
+     mutated by concurrent commands. They also still do real filtering work:
+     `consolidate_existing_domains`'s `-e` and
+     `review_hash_compare_outputs`'s `-f` reject a **directory** named
+     `*.md`/`*.out`, which `null_glob` happily matches. Removing eight guards is
+     a second change this spec is not making.
+   - **`local_options` must be proven to RESTORE the caller's options.** The
+     whole safety argument for changing a shell option inside a library
+     function is that the change does not escape, and nothing currently asserts
+     it. A row sets `null_glob` **off** in the caller, runs the function, and
+     asserts the option is off again afterwards — and a second row asserts the
+     reverse, that a caller which already had it **on** still has it on. The
+     guard also pins **placement**: the `setopt` must precede the loop in the
+     same function, since a `local_options` in a *different* function restores
+     before the loop ever runs and would look correct while doing nothing.
    - **A SCAN ERROR must not read as "nothing found".** With `null_glob`, an
      unreadable parent directory and an empty one both produce zero iterations,
      so `pm_next_id`/`arch_next_id` would allocate `0001` on a permissions
-     failure. Each site states what it does when the parent is **absent**
-     versus **empty** versus **unreadable**, and the id allocators fail closed
-     rather than allocating.
+     failure. **The contract is stated PER SITE, as a table in `plan.md`, not
+     delegated to implementation** (round 3's standing objection: naming only
+     the allocators leaves the other six functions' scan-error behaviour
+     undefined). Each of the eight rows fixes the outcome for an **absent**
+     parent, an **empty** parent, and an **unreadable** parent:
+
+     | function | absent parent | empty parent | unreadable parent |
+     |---|---|---|---|
+     | `pm_next_id`, `arch_next_id` | `0001` (documented: "absent or empty") | `0001` | **fail closed — never allocate** |
+     | `sync_resolve_design_dir` | existing "no design dir" error | same error | **distinct error**, never "not found" |
+     | `orch_find_member_spec` | empty, exit 0 (archive absent is normal) | empty, exit 0 | **error**, never a false zero-match |
+     | `ws_detect_members` | empty member list | empty member list | **error** |
+     | `consolidate_existing_domains` | empty set | empty set | **error** |
+     | `consolidate_backfill_candidates` | empty set | empty set | **error** |
+     | `review_hash_compare_outputs` | treat as "no outputs to compare" | same | **error** |
+
+     The distinction is **testable** only because `null_glob` collapses absent
+     and empty: each row needs an unreadable-parent fixture (mode `000`), and
+     **those fixtures must be shown to fail before the fix**, or they assert
+     nothing. ⚠ A `chmod 000` fixture does not restrict **root**, so the row
+     must skip with a named reason when running as uid 0 rather than passing
+     vacuously.
 
    **Revision 2's claim that `orch_find_member_spec` needs active-before-archive
    PRECEDENCE was false and is withdrawn.** Verified in round 2: the function
@@ -418,10 +462,27 @@ A hermetic lint job, plus the fixes it would have caught.
    shape. The exempt set is an enumerated, commented list, and a row asserts
    that a name NOT on it is not exempted by resembling one.
 
-   The exclusion is **anchored on the function-DEFINITION form** (the exempt
-   name appearing as the thing being defined), not matched anywhere on the
-   line — an unanchored name match exempts any line that merely mentions a
-   builder, which re-creates the blindness in a new place.
+   ⚠ **Revision 3 said the exclusion should be "anchored on the
+   function-DEFINITION form". That was WRONG and is withdrawn** — round 3
+   verified it would have broken the sweep against the real tree, i.e. it
+   contradicted this AC's own stay-green clause. The filter already has **two
+   independent clauses**, and revision 3 conflated them:
+
+   | clause | purpose | fate |
+   |---|---|---|
+   | `\(\)[[:space:]]*\{` | exempt function **management** lines (`tac() {`, `unset -f tac`) | **this is the blindness** — narrow it to lines where the GNU token is the function being *named*, so `f() { grep -P "x"; }` is no longer swallowed |
+   | `make_gnu_tool\|make_bsd_path\|make_versioned_tool\|make_digest_tool` | exempt fixture-builder **calls** | **keep, unanchored by position** |
+
+   The builder exemptions cover **INVOCATIONS, not definitions** — verified:
+   `no-gnu-userland.bats:176` is `make_gnu_tool "$FIX/extra" tac` and
+   `spec-review-payload.bats:505` is
+   `make_digest_tool "$TEST_DIR/gnu" sha256sum "$GNU_HEX"`. Anchoring on the
+   definition form drops both exemptions and reds the real tree. So the
+   narrowing that fixes Why (3) is to the **`() {` clause**, which the builder
+   names never needed in the first place.
+
+   The exempt builder set stays an enumerated, commented list, and a row
+   asserts a name NOT on it is not exempted by resembling one.
 6a. **The lint job's TRIGGER SURFACE is asserted by a numbered criterion, from
    parsed YAML** — covering **feature-branch pushes** and **PRs targeting
    `main`**. Revision 2 resolved this only inside an Open Question, where
@@ -434,10 +495,40 @@ A hermetic lint job, plus the fixes it would have caught.
    devcontainer** jobs on every feature push, which is precisely the
    credential- and runner-expensive surface this repo keeps gated. A new
    `lint.yml` carries the hermetic checks; `ci.yml` is untouched. The
-   acceptance criterion also states the **`paths-ignore` stance** explicitly,
-   because this repo has already recorded that `paths-ignore` does **not**
-   spare a specs-only push on an open PR, and the existing credential-gated job
-   boundaries must be shown preserved.
+   **The `paths-ignore` stance, stated rather than merely promised** (round 3
+   caught revision 3 claiming it was explicit while never giving it):
+   `lint.yml` carries **no `paths-ignore` at all**, so a specs-only push and a
+   specs-only PR both DO run the lint. The rationale is that the lint is
+   hermetic and cheap — no macOS runner, no credentials — so the usual reason
+   to skip it does not apply, and this repo has already recorded that
+   `paths-ignore` does **not** spare a specs-only push on an open PR, which
+   makes a partial exclusion misleading rather than cheap. Asserted from parsed
+   YAML: a row proves `lint.yml` declares no `paths-ignore` key, so adding one
+   later fails the row rather than silently narrowing coverage. The existing
+   credential-gated job boundaries in `ci.yml` must be shown **unchanged**.
+
+6b. **`.speccraft/conventions.md`'s prescribed glob idiom is AMENDED in this
+   spec, not at close.** The convention at `conventions.md:675` currently reads
+   *"Enumerate with `find` fed through a here-doc … with `LC_ALL=C sort`"* and
+   names `review_subagent_active_list` as the reference implementation. AC3
+   rejects that idiom, so **shipping without the amendment leaves the written
+   convention contradicting the shipped code** — which is how the next spec
+   inherits a rule nobody follows. Round 3 raised this as a convention
+   violation and it is accepted.
+
+   The amendment makes **`null_glob` the default** for the unmatched-glob
+   hazard and keeps the `find` idiom as the documented alternative for the
+   cases it is genuinely better at: enumeration that is not a glob, or a
+   traversal needing an order the glob does not give. It must say **why** the
+   default changed — that `null_glob` preserves symlink following, order and
+   dotfile exclusion by construction, where the conversion re-establishes each
+   by hand — so the next reader can tell this was a measured decision and not
+   drift.
+
+   **The two sites spec 0055 already converted are NOT re-converted** (see Out
+   of scope): the amendment is to the rule, not a migration. A row asserts the
+   amended convention still describes those two correctly, so the amendment
+   cannot orphan the code it was written for.
 
 7. **The suite stays green at its exact measured row count**, and the new floor
    is recorded in `plan.md` and `changelog.md` **with its derivation**. Row

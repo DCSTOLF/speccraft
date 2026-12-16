@@ -47,6 +47,15 @@ in *syntactic validity*, and no bundled-table linter can see it — not even a
 future release that drops the label, since detection would then arrive on our
 upgrade date rather than on the retirement date.
 
+⚠ **The pinned-label hazard is no longer live in this repo, and revision 2
+failed to say so.** Spec 0050 already applied the convention *"do not pin a
+runner label when the job's purpose is not tied to the label's version"*: all
+nine `runs-on` values across `ci.yml` and `release.yml` are now
+`ubuntu-latest` or `macos-latest`. So nothing here is currently broken, and any
+check asserted against the real tree passes **trivially**. That is an argument
+for a **prospective** policy (AC1a) and for **planted** fixtures, not for a
+retrospective scan that would report green while seeing nothing.
+
 So `actionlint` is still worth adding, but **for what it actually does**: a
 genuinely unknown or mistyped `runs-on` label, malformed `if:` expressions,
 bad `needs:`/matrix references, deprecated action versions, and shellcheck over
@@ -59,16 +68,22 @@ worse than no lint, because it ends the search for the real check.
 **(2) Spec 0055 fixed ONE fatal zsh unmatched-glob loop and left EIGHT live.**
 `review_round_sweep` was converted; these were not:
 
-| site | glob shape | how it defends (verified 2026-12-15) | realistic unmatched case |
+**Sites are keyed by FUNCTION NAME. The line numbers are hints only, and are
+already stale** — review round 2 caught the `review.lib.sh` site listed at
+`:1890` when it had moved to `:1893`, drifted by this spec's own Why (5) commit
+*during the review*. No static guard, parity row or task may anchor on a line
+number.
+
+| function (file) | glob shape | how it defends (verified 2026-12-15) | realistic unmatched case |
 |---|---|---|---|
-| `commands/sync.lib.sh:179` | infix `"$id"-*/` | `[ -d "$m" ] && matches+=(…)` — **`&&` accumulate, no `continue`** | no design dir for that id — **the normal not-found path** |
-| `commands/init.lib.sh:174` | bare `/*` | `[ -e "$child" ] \|\| continue` | an empty workspace root |
-| `commands/pm/new.lib.sh:20` (`pm_next_id`) | charclass `[0-9][0-9][0-9][0-9]-*` | `[ -d "$d" ] \|\| continue` | the **first brief ever** (the `max=0` branch the code explicitly anticipates) |
-| `commands/arch/new.lib.sh:20` | charclass (same) | `[ -d "$d" ] \|\| continue` | the **first design ever** (same) |
-| `commands/arch/orchestrate.lib.sh:245` | **TWO operands** in one `for` | guards the **derived** `$spec`, never `$d` | `specs/.archive/` absent — true of most host repos |
-| `commands/spec/review.lib.sh:1890` | suffix `/*.out` | `[ -f "$f" ] \|\| continue` | a round with no `.out` files |
-| `commands/spec/consolidate.lib.sh:156` | suffix `/*.md` | `[ -e "$d" ] \|\| continue` | no domain files yet |
-| `commands/spec/consolidate.lib.sh:380` (`consolidate_backfill_candidates`) | trailing-slash `/*/` | guards the **derived** `$d/spec.md`, never `$d` | a repo with no specs yet |
+| `sync_resolve_design_dir` (`commands/sync.lib.sh` ~179) | infix `"$id"-*/` | `[ -d "$m" ] && matches+=(…)` — **`&&` accumulate, no `continue`** | no design dir for that id — **the normal not-found path** |
+| `ws_detect_members` (`commands/init.lib.sh` ~174) | bare `/*` | `[ -e "$child" ] \|\| continue` | an empty workspace root |
+| `pm_next_id` (`commands/pm/new.lib.sh` ~20) | charclass `[0-9][0-9][0-9][0-9]-*` | `[ -d "$d" ] \|\| continue` | the **first brief ever** (the `max=0` branch the code explicitly anticipates) |
+| `arch_next_id` (`commands/arch/new.lib.sh` ~20) | charclass (same) | `[ -d "$d" ] \|\| continue` | the **first design ever** (same) |
+| `orch_find_member_spec` (`commands/arch/orchestrate.lib.sh` ~245) | **TWO operands** in one `for` | guards the **derived** `$spec`, never `$d` | `specs/.archive/` absent — true of most host repos |
+| `review_hash_compare_outputs` (`commands/spec/review.lib.sh` ~1893) | suffix `/*.out` | `[ -f "$f" ] \|\| continue` | a round with no `.out` files |
+| `consolidate_existing_domains` (`commands/spec/consolidate.lib.sh` ~156) | suffix `/*.md` | `[ -e "$d" ] \|\| continue` | no domain files yet |
+| `consolidate_backfill_candidates` (`commands/spec/consolidate.lib.sh` ~380) | trailing-slash `/*/` | guards the **derived** `$d/spec.md`, never `$d` | a repo with no specs yet |
 
 Two **measured** facts make these worse than they look, and both change what the
 fix has to be:
@@ -106,6 +121,37 @@ Nothing covers them: `tests/hooks/lib-zsh-safety.bats` asserts only that each li
 **sources** under zsh, plus two rows for one unrelated function. A function whose
 body is zsh-fatal sources perfectly — which is the gap spec 0055 wrote into
 `specs/domains/cross-env-portability.md` and this spec has to close in code.
+
+**(2a) A FOURTH zsh class, found by review round 2: `${array[0]}` — zsh arrays
+are 1-indexed.** Two live sites, both **inside functions this spec already
+converts** for the glob class:
+
+- `sync_resolve_design_dir` (`commands/sync.lib.sh` ~183)
+- `orch_find_member_spec` (`commands/arch/orchestrate.lib.sh` ~258)
+
+Measured on `a=(hello)`:
+
+| shell | `${a[0]}` |
+|---|---|
+| bash | `hello` |
+| zsh with `set -u` | **FATAL** — `a[0]: parameter not set`, no survival marker |
+| zsh without `set -u` | **silently empty** |
+
+Both outcomes are wrong, and the silent one is worse. `orch_find_member_spec`
+returning empty means *"no member spec back-references this design"*, so the
+conductor **double-allocates** — the exact crash-safe adoption the function
+exists to provide. Verified by execution: `sync_resolve_design_dir` with
+exactly one matching design dir printed the path, `rc=0` and a survival marker
+under bash, and under zsh died with `matches[0]: parameter not set`.
+
+**This class is invisible to every test the glob fix will add**, and that is
+why it belongs here rather than in a later spec. The glob rows exercise the
+**empty** directory; this defect needs **exactly one match** — the SUCCESS
+path. Converting the loop and leaving the index ships a function that enumerates
+correctly and then dies, or silently returns nothing, on the one input it was
+written to handle. `${BASH_SOURCE[0]:-$0}` is **not** an instance: `BASH_SOURCE`
+is unset under zsh, so the `:-$0` default is what runs, which is precisely why
+that idiom is the sanctioned one.
 
 **(3) The portability sweep cannot see a GNU-only form inside a one-line
 function.** `tests-portability-sweep.bats`'s `mention_only_filter` drops any line
@@ -151,20 +197,32 @@ treated as free.
 
 A hermetic lint job, plus the fixes it would have caught.
 
-- Add `actionlint` (pinned) over `.github/workflows/`, add a **separate local
-  retired-label policy check**, and make `claude plugin validate` routine — all
-  **in the same job**. No macOS runner, no credentials, no network beyond
-  fetching the pinned linter. The two label checks stay distinct on purpose:
-  `actionlint` owns "is this label known?", the policy check owns "has this
-  repo retired it?", and only the second could have caught the incident.
-- Convert all eight remaining glob loops to the `find`-fed-through-a-here-doc
-  idiom with `LC_ALL=C sort`, matching `review_subagent_active_list` and the
-  converted `review_round_sweep`. Add a static guard forbidding the shape so it
-  cannot return.
-- Narrow `mention_only_filter` to the fixture-**builder names** rather than the
-  `() {` shape.
+- **A new `lint.yml`** — not a job inside `ci.yml` — carrying pinned
+  `actionlint` over `.github/workflows/`, a local **version-pin policy** check,
+  and `claude plugin validate`. A separate file because the lint must run on
+  **feature-branch pushes**, and widening `ci.yml`'s trigger would drag the
+  macOS and devcontainer jobs onto every push (AC6a). No macOS runner, no
+  credentials; **two** network fetches, both pinned: the linter and the
+  `claude` CLI.
+  The two label checks stay distinct on purpose: `actionlint` owns *"is this
+  label known?"*, the policy check owns *"may this repo pin a version at
+  all?"*. **Neither detects a retirement** — see Why (1) and AC1a; the policy
+  check is prospective, preventing the next pin rather than catching the last.
+- **Make the eight glob loops null-safe in place**, with a shell-guarded
+  `setopt local_options null_glob` under `[ -n "${ZSH_VERSION:-}" ]`, rather
+  than converting them to `find`. Revision 2 planned the conversion; round 2
+  measured the option and it preserves symlink following, order and dotfile
+  exclusion by construction, which the conversion put at risk (AC3). Add a
+  static guard forbidding an **unguarded** glob loop.
+- **Fix both `${matches[0]}` sites** — zsh arrays are 1-indexed, and the
+  failure is either fatal under `set -u` or silently empty without it (Why
+  (2a)). Both live inside functions this spec already touches.
+- Narrow `mention_only_filter` to the fixture-**builder names**, anchored on
+  the definition form rather than the `() {` shape.
 - Every fix gets a parity row that **EXECUTES** the body under bash and zsh,
-  because bats runs under bash and cannot otherwise see any of this.
+  because bats runs under bash and cannot otherwise see any of this — with a
+  **post-call survival marker**, since a zsh `nomatch` or a bad index takes the
+  interpreter with it and is otherwise indistinguishable from a non-zero return.
 
 ## Acceptance criteria
 
@@ -179,65 +237,179 @@ A hermetic lint job, plus the fixes it would have caught.
    The version is pinned because the bundled label table is part of the
    binary: an unpinned upgrade silently changes what this AC tests.
 
-1a. **A separate, local `runs-on` POLICY check fails on a retired-but-known
-   label**, which is the only mechanism that addresses the actual incident.
-   Retired labels are an explicit, commented repo list (`macos-14` its first
-   entry, with its retirement date and the annotation text observed), checked
-   against every `runs-on` in `.github/workflows/`. It is deliberately
-   **separate from `actionlint`** and deliberately **local policy, not a claim
-   about upstream**. **Mutation-tested both ways:** a workflow using a retired
-   label fails, and removing that label from the policy list makes the same
-   workflow pass — so the row is pinned to the list's contents rather than to
-   the fixture's existence. The check must also be shown to run against the
-   **real** `.github/workflows/` tree, not only a fixture, or it can pass while
-   inert on the thing it exists to protect.
-2. **`claude plugin validate` runs in that same job, and its OUTPUT is the
-   oracle — never its exit status**, which is `0` whether or not it warns. A
+1a. **A local `runs-on` POLICY check forbids a VERSION-PINNED runner label
+   unless an adjacent comment justifies the pin.** This replaces revision 2's
+   retired-label list, which review round 2 showed defeats itself: a hand-kept
+   list only learns of a retirement **after someone adds the entry**, and that
+   happens after the outage — so on 2026-09-30 it would have been **exactly as
+   blind as `actionlint`**, by the very argument Why (1) uses to reject
+   `actionlint`. A spec cannot use an argument to kill one mechanism and then
+   adopt a mechanism the same argument kills.
+
+   The version-pin policy is **prospective** instead: it catches the *next*
+   retirement before it happens, because a label that cannot be pinned cannot
+   go stale. It also encodes a convention this repo **already holds** —
+   spec 0050's *"do not pin a runner label when the job's purpose is not tied
+   to the label's version"*.
+
+   ⚠ **The real tree passes this trivially TODAY, and the spec says so rather
+   than claiming coverage.** Round 2 verified that spec 0050 already replaced
+   every pin: all nine `runs-on` values in `ci.yml` and `release.yml` are
+   `ubuntu-latest` or `macos-latest`, so **zero version-pinned labels remain**.
+   A real-tree run is therefore a **regression floor**, not a discovery, and on
+   its own it is inert. The biting evidence must be **planted positives and
+   negatives**: a pinned label with no justifying comment **fails**, the same
+   label with an adjacent justification **passes**, and a job whose purpose
+   genuinely is tied to a version keeps its pin and stays green.
+
+   A retired-label list MAY be kept as a secondary floor — it does stop a
+   known-dead label from coming back — but if kept it must state in its own
+   comment that it **detects no retirement**.
+
+1b. **The `runs-on` grammar the policy understands is enumerated, and anything
+   outside it FAILS CLOSED.** Both reviewers raised this independently: a line
+   grep for `runs-on:` cannot see a label arriving through `${{ matrix.os }}`,
+   the array form `runs-on: [self-hosted, macos-14]`, or a `group:`/`labels:`
+   mapping. A check blind to those **passes while seeing nothing**, which is
+   this repo's recorded inert class. So the check parses YAML rather than
+   grepping lines, handles the scalar / sequence / mapping forms explicitly,
+   resolves `matrix` values where they are statically enumerable, and **errors
+   on any form it does not understand** rather than skipping it. Each handled
+   form gets a fixture; the unhandled-form path gets one proving it fails
+   rather than passes.
+
+   **The parser is NAMED: Go, in this repo's existing `tools/` module**, as a
+   subcommand alongside `speccraft-state`/`-guard`/`-drift`. Both reviewers
+   objected that revision 3 required YAML parsing without saying what does the
+   parsing. Go is chosen because it needs **no third network fetch** (AC2
+   already budgets exactly two, and the module is already built and tested in
+   CI), it is covered by the existing macOS Go runner, and `gopkg.in/yaml.v3`
+   gives the sequence/mapping/scalar discrimination AC1b depends on — which a
+   line grep cannot do at all. `yq` is **rejected**: it would be a third pinned
+   fetch, is not present on the macOS job, and is itself a shell-out of the
+   kind spec 0050's checksum ruling moved *away* from.
+2. **`claude plugin validate` runs in the same `lint.yml` job, and its OUTPUT
+   is the oracle — never its exit status**, which is `0` whether or not it warns. A
    fixture with a bare `${CLAUDE_PLUGIN_ROOT}` placeholder makes it report, and
    a row branching on `$status` is explicitly forbidden as inert (spec 0055
    measured exactly 5 warnings before the fix and 0 after, at exit 0 both times).
 
    **Because the oracle is output, ABSENCE OF A WARNING IS NOT A PASS** — it is
    also what a missing binary, an aborted run, or a run pointed at the wrong
-   directory produces. So the gate additionally requires **positive evidence
-   that validation executed against the intended target**: the same wrapper
-   runs the real plugin root and the warning fixture, the resolved target path
-   is echoed into the job log, and a non-zero *invocation* failure (binary
-   absent, crash, unreadable root) **fails the job on its own**, separately
-   from warning classification. Without that split, the most likely way this
-   check dies is silently — exactly how it went un-run for the repo's entire
-   history before spec 0055 invoked it once.
-3. **All eight glob loops enumerate with `find` fed through a here-doc**, with
-   `LC_ALL=C sort` preserving the glob's deterministic order and the dotfile
-   exclusion preserved where the glob provided it by construction.
+   directory produces. So the gate requires **positive evidence that validation
+   executed against the intended target**: a **recognized success output**, not
+   merely a quiet exit and an echoed path (round 2's point — echoing the
+   requested path and seeing exit 0 still admits a validator that printed
+   nothing or validated something else). A non-zero *invocation* failure
+   (binary absent, crash, unreadable root) **fails the job on its own**,
+   separately from warning classification. Controls: **silent success**,
+   **wrong target**, and **invocation failure** must each be shown to fail.
+   Without that split, the most likely way this check dies is silently —
+   exactly how it went un-run for the repo's entire history before spec 0055
+   invoked it once.
 
-   **The per-site scan contract is stated, not left to the idiom.** For each
-   site: whether it enumerates directories or files, whether a **symlink** to
-   one is accepted (today's `-d`/`-f`/`-e` tests follow symlinks, so a bare
-   `find -type d`/`-type f` would silently narrow the accepted set), and what
-   distinguishes a **missing** parent directory from an **empty** one from a
-   **scan failure** — today all three collapse into the same silent skip, and
-   the two derived-path sites cannot tell them apart at all.
-   `arch/orchestrate.lib.sh:245` additionally must preserve its
-   **active-before-archive traversal order**, which is semantic (a live spec
-   must win over an archived one of the same id), not incidental.
+   **The `claude` CLI is PINNED, for the same reason AC1 pins `actionlint`:**
+   the oracle is output text, so a CLI upgrade that rewords or drops the
+   warning silently changes what this gate tests. The job therefore makes
+   **two** network fetches — the pinned linter and the pinned CLI — and the
+   What section says so.
+3. **All eight glob loops become zsh-safe by making the GLOB itself null-safe,
+   not by replacing the glob.** Each affected function opens with a
+   shell-guarded option change — `[ -n "${ZSH_VERSION:-}" ] && setopt
+   local_options null_glob` — so an unmatched pattern expands to **nothing**
+   under zsh instead of aborting the interpreter, and bash is untouched.
 
-   Filenames are preserved **losslessly**, or the line-oriented form is
-   justified against a stated, enforced restriction — a newline-delimited
-   `find` listing splits a legal filename, which is a new defect introduced by
-   the fix for an old one.
+   **This supersedes revision 2's `find`-fed-through-a-here-doc conversion,
+   which is now explicitly REJECTED for these sites.** Review round 2 measured
+   the alternative: under zsh an empty directory yields zero iterations with
+   the caller surviving, a populated one yields the correct entries, and bash
+   is unchanged in both. The conversion bought **three new risks to remove
+   one** — a newline-delimited listing splits legal filenames, `-type d`/`-type
+   f` silently narrows the accepted set because today's `-d`/`-f`/`-e` tests
+   **follow symlinks**, and the glob's dotfile exclusion and sort order have to
+   be re-established by hand. `null_glob` preserves symlink following, order
+   and dotfile exclusion **by construction**, because it is still the same
+   glob. `local_options` scopes the change to the function, so no caller's
+   options are mutated.
 
-   A static guard forbids the shape across `commands/` and `hooks/`, and is
-   **mutation-tested against EVERY syntactic variant the eight sites actually
-   exhibit** — bare `/*`, suffix `/*.md`, trailing-slash `/*/`, an infix
-   `"$id"-*/`, a bracket class, and **two glob operands in one `for`** — not
-   only the simplest form. A guard mutation-tested on `for x in "$dir"/*`
+   Two consequences are explicit rather than implied:
+
+   - **The existing `[ -e/-d/-f ]` guards STAY.** Under `null_glob` they become
+     dead on the unmatched path, but they remain the defence against a path
+     that matched and then vanished between glob expansion and loop body — a
+     real TOCTOU window, since the round dirs and spec dirs these loops walk are
+     mutated by concurrent commands. They also still do real filtering work:
+     `consolidate_existing_domains`'s `-e` and
+     `review_hash_compare_outputs`'s `-f` reject a **directory** named
+     `*.md`/`*.out`, which `null_glob` happily matches. Removing eight guards is
+     a second change this spec is not making.
+   - **`local_options` must be proven to RESTORE the caller's options.** The
+     whole safety argument for changing a shell option inside a library
+     function is that the change does not escape, and nothing currently asserts
+     it. A row sets `null_glob` **off** in the caller, runs the function, and
+     asserts the option is off again afterwards — and a second row asserts the
+     reverse, that a caller which already had it **on** still has it on. The
+     guard also pins **placement**: the `setopt` must precede the loop in the
+     same function, since a `local_options` in a *different* function restores
+     before the loop ever runs and would look correct while doing nothing.
+   - **A SCAN ERROR must not read as "nothing found".** With `null_glob`, an
+     unreadable parent directory and an empty one both produce zero iterations,
+     so `pm_next_id`/`arch_next_id` would allocate `0001` on a permissions
+     failure. **The contract is stated PER SITE, as a table in `plan.md`, not
+     delegated to implementation** (round 3's standing objection: naming only
+     the allocators leaves the other six functions' scan-error behaviour
+     undefined). Each of the eight rows fixes the outcome for an **absent**
+     parent, an **empty** parent, and an **unreadable** parent:
+
+     | function | absent parent | empty parent | unreadable parent |
+     |---|---|---|---|
+     | `pm_next_id`, `arch_next_id` | `0001` (documented: "absent or empty") | `0001` | **fail closed — never allocate** |
+     | `sync_resolve_design_dir` | existing "no design dir" error | same error | **distinct error**, never "not found" |
+     | `orch_find_member_spec` | empty, exit 0 (archive absent is normal) | empty, exit 0 | **error**, never a false zero-match |
+     | `ws_detect_members` | empty member list | empty member list | **error** |
+     | `consolidate_existing_domains` | empty set | empty set | **error** |
+     | `consolidate_backfill_candidates` | empty set | empty set | **error** |
+     | `review_hash_compare_outputs` | treat as "no outputs to compare" | same | **error** |
+
+     The distinction is **testable** only because `null_glob` collapses absent
+     and empty: each row needs an unreadable-parent fixture (mode `000`), and
+     **those fixtures must be shown to fail before the fix**, or they assert
+     nothing. ⚠ A `chmod 000` fixture does not restrict **root**, so the row
+     must skip with a named reason when running as uid 0 rather than passing
+     vacuously.
+
+   **Revision 2's claim that `orch_find_member_spec` needs active-before-archive
+   PRECEDENCE was false and is withdrawn.** Verified in round 2: the function
+   rejects **≥2 matches as ambiguous** (`0` → empty, `1` → that one, `≥2` →
+   error) and selects no winner at all, so traversal order does not affect its
+   result. Implementing a precedence rule would have **silently weakened**
+   crash-safe adoption by converting a detected ambiguity into a silent pick.
+   The ambiguity error is **preserved across both trees**, pinned by a fixture
+   carrying the same id in `specs/` *and* `specs/.archive/`.
+
+   A static guard forbids an **unguarded** glob loop across `commands/` and
+   `hooks/` — the glob is no longer the violation, the missing `null_glob`
+   guard in the enclosing function is — and is **mutation-tested against EVERY
+   syntactic variant the eight sites exhibit**: bare `/*`, suffix `/*.md`,
+   trailing-slash `/*/`, an infix `"$id"-*/`, a bracket class, and **two glob
+   operands in one `for`**. A guard mutation-tested on `for x in "$dir"/*`
    alone matches four of the eight (see Why (2)) and passes the rest. The guard
    must also be shown **not** to fire on a comment or on prose describing the
-   hazard: `review-round.lib.sh:363`, `review-round.lib.sh:1167` and
-   `review-codex.lib.sh:1012` all contain the forbidden shape inside comments
-   explaining why it was removed, and a guard that reds the tree on its own
-   documentation gets weakened rather than obeyed (spec 0049's recorded class).
+   hazard: `review-round.lib.sh` (two sites) and `review-codex.lib.sh` all
+   carry the shape inside comments explaining why it was removed, and a guard
+   that reds the tree on its own documentation gets weakened rather than
+   obeyed (spec 0049's recorded class).
+
+3a. **Both `${matches[0]}` sites are fixed in the same pass** — `${matches[1]}`
+   is not the fix, since bash and zsh disagree on what index 1 means. Use a
+   form both shells agree on for "the only element", and pin it with controls
+   under **bash, zsh, and zsh with `set -u`** (Why (2a) measured all three
+   diverging). The required rows are **single-match** and **multi-match**, not
+   the empty case: this defect lives on the SUCCESS path and every glob row in
+   AC4/AC5 exercises the empty one. The multi-match row must show the
+   **ambiguity error still fires**, so the index fix cannot quietly become a
+   first-match pick. Each row asserts exact stdout, stderr separately, the
+   status from **within** the calling shell, and a post-call survival marker.
 4. **Each converted function has a parity row executing it under bash AND zsh
    against an EMPTY directory** — the unmatched case — asserting identical
    stdout, identical stderr-vs-clean, and identical rc. zsh is **required**,
@@ -267,10 +439,14 @@ A hermetic lint job, plus the fixes it would have caught.
    `command not found` satisfied the negative perfectly — rc non-zero, no
    output, marker printed. Every parity row must therefore also assert the
    function was actually **found and run**.
-5. **Each conversion carries a POSITIVE control beside the negative**: the loop
-   must still do its work on a **non-empty** directory. A fix that reached green
-   by never iterating would satisfy the negative just as well — this is spec
-   0055's recorded "it no longer aborts" trap.
+5. **Each fixed loop carries a POSITIVE control beside the negative**: it must
+   still do its work on a **non-empty** directory. A fix that reached green by
+   never iterating would satisfy the negative just as well — this is spec
+   0055's recorded "it no longer aborts" trap, and `null_glob` makes it sharper
+   rather than milder, since the option's whole effect is to turn a non-match
+   into zero iterations. The control must also cover **exactly one** match, not
+   only "more than zero" — that is the arity on which Why (2a)'s index defect
+   lives.
 6. **`tests-portability-sweep.bats` detects a GNU-only form inside a one-line
    `f() { cmd; }`**, pinned by a planted one-liner in a file carrying no
    exemptions of its own. The fixture-builder exemptions **still work**, pinned
@@ -285,6 +461,75 @@ A hermetic lint job, plus the fixes it would have caught.
    the row that proves the narrowing keyed on names rather than on the `() {`
    shape. The exempt set is an enumerated, commented list, and a row asserts
    that a name NOT on it is not exempted by resembling one.
+
+   ⚠ **Revision 3 said the exclusion should be "anchored on the
+   function-DEFINITION form". That was WRONG and is withdrawn** — round 3
+   verified it would have broken the sweep against the real tree, i.e. it
+   contradicted this AC's own stay-green clause. The filter already has **two
+   independent clauses**, and revision 3 conflated them:
+
+   | clause | purpose | fate |
+   |---|---|---|
+   | `\(\)[[:space:]]*\{` | exempt function **management** lines (`tac() {`, `unset -f tac`) | **this is the blindness** — narrow it to lines where the GNU token is the function being *named*, so `f() { grep -P "x"; }` is no longer swallowed |
+   | `make_gnu_tool\|make_bsd_path\|make_versioned_tool\|make_digest_tool` | exempt fixture-builder **calls** | **keep, unanchored by position** |
+
+   The builder exemptions cover **INVOCATIONS, not definitions** — verified:
+   `no-gnu-userland.bats:176` is `make_gnu_tool "$FIX/extra" tac` and
+   `spec-review-payload.bats:505` is
+   `make_digest_tool "$TEST_DIR/gnu" sha256sum "$GNU_HEX"`. Anchoring on the
+   definition form drops both exemptions and reds the real tree. So the
+   narrowing that fixes Why (3) is to the **`() {` clause**, which the builder
+   names never needed in the first place.
+
+   The exempt builder set stays an enumerated, commented list, and a row
+   asserts a name NOT on it is not exempted by resembling one.
+6a. **The lint job's TRIGGER SURFACE is asserted by a numbered criterion, from
+   parsed YAML** — covering **feature-branch pushes** and **PRs targeting
+   `main`**. Revision 2 resolved this only inside an Open Question, where
+   nothing downstream carries it: `tasks-verify` does not read open questions,
+   so the requirement would have been dropped at planning.
+
+   **This forces a SEPARATE WORKFLOW FILE, and the What section's "in the same
+   job" is corrected accordingly.** Round 2's reasoning, which holds: widening
+   `ci.yml`'s `push` trigger to every branch would also run the **macOS and
+   devcontainer** jobs on every feature push, which is precisely the
+   credential- and runner-expensive surface this repo keeps gated. A new
+   `lint.yml` carries the hermetic checks; `ci.yml` is untouched. The
+   **The `paths-ignore` stance, stated rather than merely promised** (round 3
+   caught revision 3 claiming it was explicit while never giving it):
+   `lint.yml` carries **no `paths-ignore` at all**, so a specs-only push and a
+   specs-only PR both DO run the lint. The rationale is that the lint is
+   hermetic and cheap — no macOS runner, no credentials — so the usual reason
+   to skip it does not apply, and this repo has already recorded that
+   `paths-ignore` does **not** spare a specs-only push on an open PR, which
+   makes a partial exclusion misleading rather than cheap. Asserted from parsed
+   YAML: a row proves `lint.yml` declares no `paths-ignore` key, so adding one
+   later fails the row rather than silently narrowing coverage. The existing
+   credential-gated job boundaries in `ci.yml` must be shown **unchanged**.
+
+6b. **`.speccraft/conventions.md`'s prescribed glob idiom is AMENDED in this
+   spec, not at close.** The convention at `conventions.md:675` currently reads
+   *"Enumerate with `find` fed through a here-doc … with `LC_ALL=C sort`"* and
+   names `review_subagent_active_list` as the reference implementation. AC3
+   rejects that idiom, so **shipping without the amendment leaves the written
+   convention contradicting the shipped code** — which is how the next spec
+   inherits a rule nobody follows. Round 3 raised this as a convention
+   violation and it is accepted.
+
+   The amendment makes **`null_glob` the default** for the unmatched-glob
+   hazard and keeps the `find` idiom as the documented alternative for the
+   cases it is genuinely better at: enumeration that is not a glob, or a
+   traversal needing an order the glob does not give. It must say **why** the
+   default changed — that `null_glob` preserves symlink following, order and
+   dotfile exclusion by construction, where the conversion re-establishes each
+   by hand — so the next reader can tell this was a measured decision and not
+   drift.
+
+   **The two sites spec 0055 already converted are NOT re-converted** (see Out
+   of scope): the amendment is to the rule, not a migration. A row asserts the
+   amended convention still describes those two correctly, so the amendment
+   cannot orphan the code it was written for.
+
 7. **The suite stays green at its exact measured row count**, and the new floor
    is recorded in `plan.md` and `changelog.md` **with its derivation**. Row
    counts are `-eq`, pattern-occurrence counts stay `-ge`, and the count is
@@ -336,8 +581,9 @@ A hermetic lint job, plus the fixes it would have caught.
    job and fail it. A generated fixture in `$TEST_DIR` avoids that but needs
    `actionlint` on `PATH` at test time. Note this now applies to **two**
    fixtures with different needs: AC1's unknown-label fixture (needs
-   `actionlint`) and AC1a's retired-label fixture (needs only the local policy
-   check, so it can run in the ordinary bats lane).
+   `actionlint`) and AC1a's version-pin fixtures (need only the local policy
+   check, so they can run in the ordinary bats lane). AC1b's fail-closed
+   grammar fixtures fall in the same lane as AC1a's.
 3. **Does the narrowed `mention_only_filter` need the `() {` clause at all**, or
    do the builder names fully replace it? To be answered by running the narrowed
    filter over the real tree and counting false positives, per spec 0055's
