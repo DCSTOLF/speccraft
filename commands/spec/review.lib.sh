@@ -1890,6 +1890,10 @@ review_hash_compare_outputs() {
   }
 
   local f agent digest table="" line other_agent other_digest found=0
+  # Spec 0056 AC3 — a round in which every reviewer refused leaves the round dir
+  # with no `.out` file at all, so this glob is unmatched on exactly the path
+  # that most needs to report cleanly. Fatal under zsh without this.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   for f in "$dir"/*.out; do
     [ -f "$f" ] || continue
     agent="${f##*/}"; agent="${agent%.out}"

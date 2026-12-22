@@ -16,6 +16,8 @@ set -euo pipefail
 arch_next_id() {
   local tree="$1"
   local max=0 d n
+  # Spec 0056 AC3 — see `pm_next_id`; same shape, same hazard.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   if [ -d "$tree" ]; then
     for d in "$tree"/[0-9][0-9][0-9][0-9]-*; do
       [ -d "$d" ] || continue

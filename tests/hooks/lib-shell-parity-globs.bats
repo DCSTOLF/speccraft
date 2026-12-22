@@ -155,25 +155,49 @@ never_iterates() {
   awk_mutate "$1" "$prog" -v "fn=$2"
 }
 
-# bare_setopt <file> <fn> — the AC3 mutation: `setopt null_glob` with no
-# `local_options`, so the option escapes the function and every later glob in
-# the caller silently changes meaning.
-bare_setopt() {
-  local prog='
-    index($0, fn "() {") == 1 { print; print "  setopt null_glob 2>/dev/null || true"; next }
-    { print }
-  '
-  awk_mutate "$1" "$prog" -v "fn=$2"
+# leak_null_glob <file> <fn> — the AC3 mutation: make the option ESCAPE the
+# function, so every later glob in the caller silently changes meaning.
+#
+# It has to be written in two forms, and finding that out was the point of
+# running it. BEFORE the conversion there is no `setopt` to spoil, so the
+# mutation injects a bare one. AFTER the conversion, injecting a bare `setopt`
+# is INERT: the function's own `local_options` scopes the injected line too, so
+# the row stays green and the mutation proves nothing. The post-conversion
+# mutation is therefore to STRIP `local_options` from the guard the conversion
+# added. Both forms go through `awk_mutate`, which refuses a no-op, so neither
+# can be applied silently in the wrong state.
+leak_null_glob() {
+  if grep -qF 'setopt local_options null_glob' "$1"; then
+    local strip='
+      index($0, fn "() {") == 1 { inf = 1; print; next }
+      inf && $0 == "}" { inf = 0; print; next }
+      inf && index($0, "setopt local_options null_glob") {
+        sub(/local_options /, "", $0); print; next
+      }
+      { print }
+    '
+    awk_mutate "$1" "$strip" -v "fn=$2"
+  else
+    local inject='
+      index($0, fn "() {") == 1 { print; print "  setopt null_glob 2>/dev/null || true"; next }
+      { print }
+    '
+    awk_mutate "$1" "$inject" -v "fn=$2"
+  fi
 }
 
-# naive_restore <file> <fn> — the other AC3 mutation: set the option on entry
-# and `unsetopt` it on exit. It restores the option to OFF rather than to what
-# the caller had, so it corrupts a caller that wanted it on. This is the
-# hand-rolled restore `local_options` exists to replace.
+# naive_restore <file> <fn> — the other AC3 mutation: the hand-rolled restore.
+# Set the option on entry, `unsetopt` it on exit. It restores the option to OFF
+# rather than to whatever the caller had, so it corrupts a caller that
+# deliberately turned it on — which is the bug `local_options` exists to make
+# impossible. Built on `leak_null_glob` because the `unsetopt` is only
+# observable once `local_options` is gone: with it in place the function's own
+# restore runs last and undoes the hand-rolled one.
 naive_restore() {
+  leak_null_glob "$1" "$2" || return 1
   local prog='
-    index($0, fn "() {") == 1 { print; print "  setopt null_glob 2>/dev/null || true"; inf = 1; next }
-    inf && $0 == "}" { print "  unsetopt null_glob 2>/dev/null || true"; inf = 0 }
+    index($0, fn "() {") == 1 { inf = 1; print; next }
+    inf && $0 == "}" { print "  unsetopt null_glob 2>/dev/null || true"; inf = 0; print; next }
     { print }
   '
   awk_mutate "$1" "$prog" -v "fn=$2"
@@ -570,9 +594,9 @@ $OPT_PROBE_POST"
   probe zsh "$extra" "$script"
   grep -qF 'pre:off' "$POUT"
   grep -qF 'post:off' "$POUT"
-  # Mutation: a bare `setopt null_glob` with no `local_options`.
+  # Mutation: the guard loses its `local_options`, so the option escapes.
   local mut; mut="$(mutant_tree)"
-  bare_setopt "$mut/pm/new.lib.sh" pm_next_id
+  leak_null_glob "$mut/pm/new.lib.sh" pm_next_id
   probe zsh "$mut/pm/new.lib.sh" "$script"
   grep -qF 'pre:off' "$POUT"
   run grep -qF 'post:off' "$POUT"
@@ -621,7 +645,7 @@ $OPT_PROBE_POST"
   grep -qF 'pre:off' "$POUT"
   grep -qF 'post:off' "$POUT"
   local mut; mut="$(mutant_tree)"
-  bare_setopt "$mut/sync.lib.sh" sync_resolve_design_dir
+  leak_null_glob "$mut/sync.lib.sh" sync_resolve_design_dir
   probe zsh "$mut/sync.lib.sh" "$script"
   run grep -qF 'post:off' "$POUT"
   [ "$status" -ne 0 ]
@@ -648,7 +672,7 @@ $OPT_PROBE_POST"
   grep -qF 'pre:off' "$POUT"
   grep -qF 'post:off' "$POUT"
   local mut; mut="$(mutant_tree)"
-  bare_setopt "$mut/arch/orchestrate.lib.sh" orch_find_member_spec
+  leak_null_glob "$mut/arch/orchestrate.lib.sh" orch_find_member_spec
   probe zsh "$mut/arch/orchestrate.lib.sh" "$script"
   run grep -qF 'post:off' "$POUT"
   [ "$status" -ne 0 ]

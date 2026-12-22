@@ -242,6 +242,14 @@ orch_in_flight_phase() {
 orch_find_member_spec() {
   local root="${1-}" design="${2-}" spec fm d
   local -a matches=()
+  # Spec 0056 AC3 — the loop has TWO glob operands and EITHER being unmatched is
+  # fatal under zsh, which is why `specs/.archive/` being absent (the normal
+  # case in a repo that has never consolidated) killed the conductor outright.
+  # ONE option change covers both operands: `null_glob` is a property of the
+  # expansion, not of a pattern. `local_options` also restores the caller's
+  # options on the get-frontmatter refusal below, which returns from INSIDE the
+  # loop.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   for d in "$root"/specs/*/ "$root"/specs/.archive/*/; do
     spec="${d}spec.md"
     [ -f "$spec" ] || continue

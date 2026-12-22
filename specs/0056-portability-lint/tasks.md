@@ -19,8 +19,10 @@ Tasks marked **[300s]** / **[600s]** need
 value is a Go duration and a bare `300` silently falls back to the 30s default
 with no error.
 
-Two predicates below are deliberately narrower than the obvious form, because
-the obvious form **can never pass**. See `plan.md` §5: T19 greps the
+Three predicates below are deliberately narrower than the obvious form, because
+the obvious form **can never pass**. T10's is the third and was found during
+implementation, not planning: see its own bullet. See `plan.md` §5 for the
+other two: T19 greps the
 **alternation** `|for t in `, never the bare `for t in ` that fixture 6 plants
 by construction; and T22 reads the floor derivation from `plan.md` only, because
 `/speccraft:spec:close` runs the task gate at step 2 and writes `changelog.md`
@@ -83,16 +85,17 @@ at step 4.
   - [x] T9.c — 9 rows, including the live `commands/`+`hooks/` scan (red on all eight sites), a bite row over a copy with `pm_next_id`'s guard removed, the three live comment sites keyed **by content, never by line number**, and the same-function placement requirement
   done: $ test "$(grep -c '^@test' tests/hooks/glob-guard.bats)" -eq 9 && test "$(ls tests/hooks/fixtures/glob-guard/forbidden | wc -l)" -eq 6 && test "$(ls tests/hooks/fixtures/glob-guard/permitted | wc -l)" -eq 9 && grep -qF '@test "the glob guard FLAGS every unguarded glob-loop variant"' tests/hooks/glob-guard.bats && grep -qF '@test "the glob guard does not fire on the three live comment sites, keyed by content not line"' tests/hooks/glob-guard.bats && grep -qF '@test "the guard requires the setopt in the SAME function as the loop"' tests/hooks/glob-guard.bats
 
-- [ ] T10 — GREEN: make all eight glob loops null-safe in place (AC3) **[300s]**
-  - [ ] T10.a — `sync_resolve_design_dir` (`commands/sync.lib.sh`)
-  - [ ] T10.b — `ws_detect_members` (`commands/init.lib.sh`)
-  - [ ] T10.c — `pm_next_id` (`commands/pm/new.lib.sh`)
-  - [ ] T10.d — `arch_next_id` (`commands/arch/new.lib.sh`)
-  - [ ] T10.e — `orch_find_member_spec` (`commands/arch/orchestrate.lib.sh`)
-  - [ ] T10.f — `review_hash_compare_outputs` (`commands/spec/review.lib.sh`)
-  - [ ] T10.g — `consolidate_existing_domains` **and** `consolidate_backfill_candidates` (`commands/spec/consolidate.lib.sh`) — two functions, one file
+- [x] T10 — GREEN: make all eight glob loops null-safe in place (AC3) **[300s]**
+  - [x] T10.a — `sync_resolve_design_dir` (`commands/sync.lib.sh`)
+  - [x] T10.b — `ws_detect_members` (`commands/init.lib.sh`)
+  - [x] T10.c — `pm_next_id` (`commands/pm/new.lib.sh`)
+  - [x] T10.d — `arch_next_id` (`commands/arch/new.lib.sh`)
+  - [x] T10.e — `orch_find_member_spec` (`commands/arch/orchestrate.lib.sh`)
+  - [x] T10.f — `review_hash_compare_outputs` (`commands/spec/review.lib.sh`)
+  - [x] T10.g — `consolidate_existing_domains` **and** `consolidate_backfill_candidates` (`commands/spec/consolidate.lib.sh`) — two functions, one file
+  - ⚠ **predicate NARROWED, third case — see `plan.md` §5 and the note above.** The written form asked for 32 of 32 green, which **can never pass at T10**: T8 measured that `orch_find_member_spec` and `sync_resolve_design_dir` both read `${matches[0]}` on the exactly-one-match path and zsh arrays are 1-INDEXED, so their two AC5 controls stay red until **T12** regardless of anything T10 does. The predicate now pins 30 ok and exactly 2 not ok **and names them**, so it still bites on any other row going red. The capture also pipes through `grep -E '^(ok|not ok)'` rather than taking `bats`' own status: a RED step's `bats` exits non-zero, and a bare `o=$(bats …)` carries that status into the `&&` chain and fails the predicate before a single count is read. The pipe makes the status `grep`'s — zero when there is TAP output to count, non-zero when `bats` produced none at all, which is the bite a `|| true` would have thrown away.
   - the `setopt` precedes the loop in the **same** function; every existing `[ -e/-d/-f ]` guard STAYS (dead on the unmatched path, live against the TOCTOU window); `find` conversion is explicitly rejected for these sites
-  done: $ test "$(grep -c 'setopt local_options null_glob' commands/sync.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/init.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/pm/new.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/arch/new.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/arch/orchestrate.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/spec/review.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/spec/consolidate.lib.sh)" -eq 2 && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/glob-guard.bats tests/hooks/lib-shell-parity-globs.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 32
+  done: $ test "$(grep -c 'setopt local_options null_glob' commands/sync.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/init.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/pm/new.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/arch/new.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/arch/orchestrate.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/spec/review.lib.sh)" -ge 1 && test "$(grep -c 'setopt local_options null_glob' commands/spec/consolidate.lib.sh)" -eq 2 && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/glob-guard.bats tests/hooks/lib-shell-parity-globs.bats 2>&1 | grep -E '^(ok|not ok)') && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 30 && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 2 && test "$(printf '%s\n' "$o" | grep -cE '^not ok [0-9]+ AC5 control: (orch_find_member_spec|sync_resolve_design_dir) at exactly one match$')" -eq 2
 
 - [ ] T11 — RED: the `${matches[0]}` defect lives on the SUCCESS path (AC3a) **[300s]**
   - 4 rows appended to `tests/hooks/lib-shell-parity-globs.bats`, each run under **bash, zsh, and zsh with `set -u`**, asserting exact stdout, stderr separately, the status from within the calling shell, and a post-call marker. Red: `matches[0]: parameter not set` with no marker under `zsh -u`, silently **empty at rc 0** under plain zsh — which for `orch_find_member_spec` reads as "no member spec back-references this design" and makes the conductor double-allocate.
