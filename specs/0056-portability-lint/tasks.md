@@ -51,17 +51,18 @@ at step 4.
   - [x] T4.d — `claude plugin validate .` gated on the `Validation passed` sentinel **and** the requested root named in the output; a non-zero invocation fails on its own; any hook-quoting warning fails
   done: $ test -x scripts/lint-ci.sh && grep -qF 'Validation passed' scripts/lint-ci.sh && grep -qF 'claude plugin validate' scripts/lint-ci.sh && grep -qF 'lint-workflows' scripts/lint-ci.sh && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/lint-ci-script.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 13
 
-- [ ] T5 — RED: `lint.yml`'s trigger surface, from parsed YAML (AC6a, AC2)
+- [x] T5 — RED: `lint.yml`'s trigger surface, from parsed YAML (AC6a, AC2)
   - 8 rows in a new `tests/hooks/lint-workflow-file.bats`; all red because `.github/workflows/lint.yml` does not exist. Two of them are **bite** rows run against mutated copies under `$TEST_DIR`, so the trigger and `paths-ignore` assertions cannot be asserting a constant.
   done: $ test "$(grep -c '^@test' tests/hooks/lint-workflow-file.bats)" -eq 8 && grep -qF '@test "lint.yml triggers on pushes to EVERY branch, not only main"' tests/hooks/lint-workflow-file.bats && grep -qF '@test "lint.yml declares NO paths-ignore key at any level"' tests/hooks/lint-workflow-file.bats && grep -qF '@test "the paths-ignore row BITES on a fixture copy that adds one under push"' tests/hooks/lint-workflow-file.bats && grep -qF '@test "ci.yml'"'"'s triggers and credential-gated job boundaries are UNCHANGED"' tests/hooks/lint-workflow-file.bats
 
-- [ ] T6 — GREEN: `.github/workflows/lint.yml` (AC6a)
-  - [ ] T6.a — `on: push` with no branch filter, `on: pull_request: branches: [main]`, and **no `paths-ignore` at any level**
-  - [ ] T6.b — one `ubuntu-latest` job, no macOS runner, no `secrets.*`
-  - [ ] T6.c — `actions/setup-go` with `cache: false` and tools resolved from a clean PATH, so cold provisioning is exercised on every run rather than simulated
-  - [ ] T6.d — pinned `actionlint` and pinned `claude` fetches, then `scripts/lint-ci.sh`
-  - [ ] T6.e — `ci.yml` byte-unchanged
-  done: $ test -f .github/workflows/lint.yml && test "$(grep -c 'paths-ignore' .github/workflows/lint.yml)" -eq 0 && test "$(grep -c 'macos' .github/workflows/lint.yml)" -eq 0 && test "$(grep -c 'secrets\.' .github/workflows/lint.yml)" -eq 0 && grep -qF 'cache: false' .github/workflows/lint.yml && grep -qF 'scripts/lint-ci.sh' .github/workflows/lint.yml && go build -C tools -o ../bin/speccraft-state ./cmd/speccraft-state && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/lint-workflow-file.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 8
+- [x] T6 — GREEN: `.github/workflows/lint.yml` (AC6a)
+  - [x] T6.a — `on: push` with no branch filter, `on: pull_request: branches: [main]`, and **no `paths-ignore` at any level**
+  - [x] T6.b — one `ubuntu-latest` job, no macOS runner, no `secrets.*`
+  - [x] T6.c — `actions/setup-go` with `cache: false` and tools resolved from a clean PATH, so cold provisioning is exercised on every run rather than simulated
+  - [x] T6.d — pinned `actionlint` and pinned `claude` fetches, then `scripts/lint-ci.sh`
+  - [x] T6.e — `ci.yml` byte-unchanged
+  - ⚠ every grep below runs over the file with **comments stripped**. The raw-file form was unsatisfiable: `lint.yml` documents *why* it avoids `paths-ignore`, a retired `macos-14` label and secrets, so the raw counts are 2/1/1 while the real properties are 0/0/0. An assertion a code comment can satisfy cannot detect the code's removal — measured, after a mutation that deleted `cache: false` left the matching bats row green (`plan.md` §5).
+  done: $ test -f .github/workflows/lint.yml && b=$(sed 's/#.*//' .github/workflows/lint.yml) && test "$(printf '%s\n' "$b" | grep -c 'paths-ignore')" -eq 0 && test "$(printf '%s\n' "$b" | grep -c 'macos')" -eq 0 && test "$(printf '%s\n' "$b" | grep -c 'secrets\.')" -eq 0 && printf '%s\n' "$b" | grep -qF 'cache: false' && printf '%s\n' "$b" | grep -qF 'scripts/lint-ci.sh' && go build -C tools -o ../bin/speccraft-state ./cmd/speccraft-state && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/lint-workflow-file.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 8
 
 - [ ] T7 — REFACTOR: extract the self-tested parity harness (AC4)
   - `require_zsh`/`in_shell`/`in_shell_with`/`parity`/`parity_lib` move to `tests/hooks/helpers/shell-parity.bash`; `spec-review-shell-parity.bats` loads it. One harness, two consumers — never a second harness. Its 34 existing rows staying green is the whole oracle.

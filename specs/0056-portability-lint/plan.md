@@ -245,11 +245,23 @@ Each step names its file, its rows, and why the RED is red. Full per-task
   `branches: [main]`; no macOS runner and no secrets; cold provisioning
   (`setup-go` with `cache: false` and a clean tool PATH); and `ci.yml`'s
   triggers and credential-gated job boundaries **unchanged**.
-- Tests fail: `.github/workflows/lint.yml` does not exist, so every row's
-  `lint-workflows --report` call has no input. The two bite rows run against
-  mutated **copies** under `$TEST_DIR`, so they prove the assertions fire rather
-  than asserting a constant. The cold-provisioning row asserts the **mechanism**
-  (`cache: false` + clean PATH), because the environment itself is the
+- **SEVEN of the eight rows fail** (corrected during implementation — this step
+  originally said "all red", which was one row too many):
+  `.github/workflows/lint.yml` does not exist, so those rows have no input. The
+  eighth, `ci.yml` unchanged, is a **CONTROL, green before and after by design**:
+  its job is to catch T6 touching a file it has no business touching, so
+  requiring it to fail first would mean breaking `ci.yml` in order to prove a
+  test about not breaking it — the same "a positive control that must first
+  fail is not a control" ruling AC3 makes about mode `0700`.
+- Every row is guarded by a `require_lint_yml` helper, because
+  `test "$(grep -c macos lint.yml)" -eq 0` is **GREEN on a file that does not
+  exist**: `grep -c` prints `0` to stdout and reports its error separately, so
+  the row asserts the absence of a property of an absent file. That is the same
+  shape that left nine of `lint-ci-script.bats`'s rows green with no script.
+- The two bite rows run against mutated **copies** under `$TEST_DIR`, so they
+  prove the assertions fire rather than asserting a constant. The
+  cold-provisioning row asserts the **mechanism** (`cache: false`, pinned tool
+  paths, explicit `go mod download`), because the environment itself is the
   assertion and bats cannot create it (AC2).
 
 ### Step 6 — `.github/workflows/lint.yml` (GREEN) — AC6a
