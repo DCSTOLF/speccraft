@@ -68,12 +68,12 @@ at step 4.
   - `require_zsh`/`in_shell`/`in_shell_with`/`parity`/`parity_lib` move to `tests/hooks/helpers/shell-parity.bash`; `spec-review-shell-parity.bats` loads it. One harness, two consumers — never a second harness. Its 34 existing rows staying green is the whole oracle.
   done: $ test -f tests/hooks/helpers/shell-parity.bash && grep -qF 'load helpers/shell-parity' tests/hooks/spec-review-shell-parity.bats && grep -qF 'in_shell_with()' tests/hooks/helpers/shell-parity.bash && test "$(grep -c '^in_shell()' tests/hooks/spec-review-shell-parity.bats)" -eq 0 && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/spec-review-shell-parity.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 34
 
-- [ ] T8 — RED: bash/zsh parity, the positive controls, and `local_options` (AC3, AC4, AC5) **[300s]**
-  - [ ] T8.a — 2 self-check rows, without which the whole new file could pass vacuously
-  - [ ] T8.b — 8 empty-parent parity rows, one per converted function, each capturing stdout and stderr **separately**, recording the status **from within the calling shell**, asserting a **post-call survival marker**, and asserting the function was **found and run**
-  - [ ] T8.c — 1 bite row: a parity row naming a function that does not exist is REFUSED, not passed (`command not found` satisfied the first probe written for this spec perfectly)
-  - [ ] T8.d — 8 AC5 positive controls at **exactly one** match — green before and after by design; the named mutation that reds each is a conversion that never iterates, and it is **run**, not reasoned
-  - [ ] T8.e — 4 `local_options` rows: caller off → off, caller on → on, restore on `sync_resolve_design_dir`'s ambiguity return, restore on `orch_find_member_spec`'s refusal return; the named mutation is a bare `setopt null_glob` without `local_options`
+- [x] T8 — RED: bash/zsh parity, the positive controls, and `local_options` (AC3, AC4, AC5) **[300s]**
+  - [x] T8.a — 2 self-check rows, without which the whole new file could pass vacuously
+  - [x] T8.b — 8 empty-parent parity rows, one per converted function, each capturing stdout and stderr **separately**, recording the status **from within the calling shell**, asserting a **post-call survival marker**, and asserting the function was **found and run**
+  - [x] T8.c — 1 bite row: a parity row naming a function that does not exist is REFUSED, not passed (`command not found` satisfied the first probe written for this spec perfectly)
+  - [x] T8.d — 8 AC5 positive controls at **exactly one** match — green before and after by design; the named mutation that reds each is a conversion that never iterates, and it is **run**, not reasoned
+  - [x] T8.e — 4 `local_options` rows: caller off → off, caller on → on, restore on `sync_resolve_design_dir`'s ambiguity return, restore on `orch_find_member_spec`'s refusal return; the named mutation is a bare `setopt null_glob` without `local_options`
   - non-review libs are reached with `in_shell_with`; under the plain harness they would compare two identical "command not found" messages and pass
   done: $ test "$(grep -c '^@test' tests/hooks/lib-shell-parity-globs.bats)" -eq 23 && grep -qF 'load helpers/shell-parity' tests/hooks/lib-shell-parity-globs.bats && test "$(grep -c 'SURVIVED' tests/hooks/lib-shell-parity-globs.bats)" -ge 8 && grep -qF '@test "a parity row naming a function that does not exist is REFUSED, not passed"' tests/hooks/lib-shell-parity-globs.bats && grep -qF '@test "the harness detects a genuine bash/zsh difference"' tests/hooks/lib-shell-parity-globs.bats && grep -qF 'local_options' tests/hooks/lib-shell-parity-globs.bats
 

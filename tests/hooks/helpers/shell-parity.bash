@@ -83,6 +83,25 @@ in_shell_with() {
   ( cd "$REPO" && "$sh" "$f" 2>&1 )
 }
 
+# in_shell_split <shell> <extra-lib> <script> <stdout-file> <stderr-file> —
+# `in_shell_with` with the two streams captured SEPARATELY instead of merged.
+#
+# `in_shell` folds stderr into stdout, which is right for `parity`: a diagnostic
+# is part of what the two shells must agree on. It is wrong for a row that has
+# to tell "the function ran and printed nothing" apart from "the shell died
+# before the function ran and the glob error landed on stderr" — merged, both
+# are just text. Spec 0056 AC4 needs that distinction, so this variant keeps
+# them apart and returns the shell's own exit status.
+in_shell_split() {
+  local sh="$1" extra="$2" script="$3" o="$4" e="$5" f="$TEST_DIR/probe-split.$$.sh"
+  {
+    printf '. %s\n' "$LIB"
+    [ -z "$extra" ] || printf '. %s\n' "$extra"
+    printf '%s\n' "$script"
+  } > "$f"
+  ( cd "$REPO" && "$sh" "$f" ) > "$o" 2> "$e"
+}
+
 # parity_lib <extra-lib> <description> <script> — `parity` with an extra lib.
 parity_lib() {
   local extra="$1" what="$2" script="$3" a b
