@@ -77,10 +77,10 @@ at step 4.
   - non-review libs are reached with `in_shell_with`; under the plain harness they would compare two identical "command not found" messages and pass
   done: $ test "$(grep -c '^@test' tests/hooks/lib-shell-parity-globs.bats)" -eq 23 && grep -qF 'load helpers/shell-parity' tests/hooks/lib-shell-parity-globs.bats && test "$(grep -c 'SURVIVED' tests/hooks/lib-shell-parity-globs.bats)" -ge 8 && grep -qF '@test "a parity row naming a function that does not exist is REFUSED, not passed"' tests/hooks/lib-shell-parity-globs.bats && grep -qF '@test "the harness detects a genuine bash/zsh difference"' tests/hooks/lib-shell-parity-globs.bats && grep -qF 'local_options' tests/hooks/lib-shell-parity-globs.bats
 
-- [ ] T9 — RED: the unguarded-glob static guard, fixture-first (AC3)
-  - [ ] T9.a — 6 **forbidden** fixtures, one per syntactic variant the eight sites exhibit: bare `/*`, suffix `/*.md`, trailing-slash `/*/`, infix `"$id"-*/`, bracket class, and **two glob operands in one `for`**. A guard mutation-tested on `for x in "$dir"/*` alone matches four of eight and passes the rest.
-  - [ ] T9.b — 9 **permitted** fixtures: the same six guarded, a comment carrying the shape, prose describing the hazard, a `find`-fed here-doc
-  - [ ] T9.c — 9 rows, including the live `commands/`+`hooks/` scan (red on all eight sites), a bite row over a copy with `pm_next_id`'s guard removed, the three live comment sites keyed **by content, never by line number**, and the same-function placement requirement
+- [x] T9 — RED: the unguarded-glob static guard, fixture-first (AC3)
+  - [x] T9.a — 6 **forbidden** fixtures, one per syntactic variant the eight sites exhibit: bare `/*`, suffix `/*.md`, trailing-slash `/*/`, infix `"$id"-*/`, bracket class, and **two glob operands in one `for`**. A guard mutation-tested on `for x in "$dir"/*` alone matches four of eight and passes the rest.
+  - [x] T9.b — 9 **permitted** fixtures: the same six guarded, a comment carrying the shape, prose describing the hazard, a `find`-fed here-doc
+  - [x] T9.c — 9 rows, including the live `commands/`+`hooks/` scan (red on all eight sites), a bite row over a copy with `pm_next_id`'s guard removed, the three live comment sites keyed **by content, never by line number**, and the same-function placement requirement
   done: $ test "$(grep -c '^@test' tests/hooks/glob-guard.bats)" -eq 9 && test "$(ls tests/hooks/fixtures/glob-guard/forbidden | wc -l)" -eq 6 && test "$(ls tests/hooks/fixtures/glob-guard/permitted | wc -l)" -eq 9 && grep -qF '@test "the glob guard FLAGS every unguarded glob-loop variant"' tests/hooks/glob-guard.bats && grep -qF '@test "the glob guard does not fire on the three live comment sites, keyed by content not line"' tests/hooks/glob-guard.bats && grep -qF '@test "the guard requires the setopt in the SAME function as the loop"' tests/hooks/glob-guard.bats
 
 - [ ] T10 — GREEN: make all eight glob loops null-safe in place (AC3) **[300s]**
