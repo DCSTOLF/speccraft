@@ -29,6 +29,8 @@
 # spec 0030 set for their zsh legs, and ci.yml installs it. A silent skip would
 # turn this whole file into the coverage it is meant to replace.
 
+load helpers/shell-parity
+
 setup() {
   PLUGIN_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   LIB="$PLUGIN_DIR/commands/spec/review.lib.sh"
@@ -53,72 +55,6 @@ teardown() {
   rm -rf "$TEST_DIR"
 }
 
-require_zsh() {
-  command -v zsh >/dev/null 2>&1 || {
-    echo "zsh is REQUIRED for this file and must never be silent-skipped (ci.yml installs it)." >&2
-    return 1
-  }
-}
-
-# in_shell <shell> <script> — run <script> with the lib sourced, in <shell>,
-# from the fixture repo. Written to a file rather than passed with -c so the
-# quoting of the script under test is not itself part of the experiment.
-in_shell() {
-  local sh="$1" script="$2" f="$TEST_DIR/probe.$$.sh"
-  {
-    printf '. %s\n' "$LIB"
-    printf '%s\n' "$script"
-  } > "$f"
-  ( cd "$REPO" && "$sh" "$f" 2>&1 )
-}
-
-# parity <description> <script> — the core assertion: both shells produce the
-# same stdout for the same script. Prints both sides on failure, because
-# "they differ" without the two values is not diagnosable.
-parity() {
-  local what="$1" script="$2" a b
-  require_zsh || return 1
-  a="$(in_shell bash "$script")"
-  b="$(in_shell zsh  "$script")"
-  [ "$a" = "$b" ] || {
-    echo "SHELL PARITY FAILURE: $what" >&2
-    echo "  bash: [$a]" >&2
-    echo "  zsh:  [$b]" >&2
-    return 1
-  }
-}
-
-# in_shell_with <shell> <extra-lib> <script> — `in_shell` plus one ADDITIONAL
-# lib sourced after `review.lib.sh`.
-#
-# `review.lib.sh` chains `review-round.lib.sh` and `review-codex.lib.sh`, so
-# their bodies are already in scope for `parity`. `commands/spec/new.lib.sh` is
-# NOT chained from anything — it is sourced directly by `commands/spec/new.md`
-# — so its helpers are invisible to the plain harness and a row calling them
-# would compare two identical "command not found" messages and PASS.
-in_shell_with() {
-  local sh="$1" extra="$2" script="$3" f="$TEST_DIR/probe-x.$$.sh"
-  {
-    printf '. %s\n' "$LIB"
-    [ -z "$extra" ] || printf '. %s\n' "$extra"
-    printf '%s\n' "$script"
-  } > "$f"
-  ( cd "$REPO" && "$sh" "$f" 2>&1 )
-}
-
-# parity_lib <extra-lib> <description> <script> — `parity` with an extra lib.
-parity_lib() {
-  local extra="$1" what="$2" script="$3" a b
-  require_zsh || return 1
-  a="$(in_shell_with bash "$extra" "$script")"
-  b="$(in_shell_with zsh  "$extra" "$script")"
-  [ "$a" = "$b" ] || {
-    echo "SHELL PARITY FAILURE: $what" >&2
-    echo "  bash: [$a]" >&2
-    echo "  zsh:  [$b]" >&2
-    return 1
-  }
-}
 
 NEWLIB() { printf '%s\n' "$PLUGIN_DIR/commands/spec/new.lib.sh"; }
 
