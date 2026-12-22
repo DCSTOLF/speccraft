@@ -26,17 +26,17 @@ by construction; and T22 reads the floor derivation from `plan.md` only, because
 `/speccraft:spec:close` runs the task gate at step 2 and writes `changelog.md`
 at step 4.
 
-- [ ] T1 — RED: the runner-pin policy check's CLI rows (AC1a, AC1b)
+- [x] T1 — RED: the runner-pin policy check's CLI rows (AC1a, AC1b)
   - 11 rows in a new `tests/hooks/workflow-runner-policy.bats`; all red with the `run()` seam's unknown-subcommand usage error, including the real-tree floor row — a floor that cannot run is not green.
   done: $ test "$(grep -c '^@test' tests/hooks/workflow-runner-policy.bats)" -eq 11 && grep -qF '@test "lint-workflows FLAGS a version-pinned runs-on label with no justifying comment"' tests/hooks/workflow-runner-policy.bats && grep -qF '@test "lint-workflows REJECTS a justification two lines above the runs-on line"' tests/hooks/workflow-runner-policy.bats && grep -qF '@test "lint-workflows FAILS CLOSED on a runs-on form it does not understand"' tests/hooks/workflow-runner-policy.bats && grep -qF '@test "the policy check'"'"'s header states that it detects NO retirement"' tests/hooks/workflow-runner-policy.bats
 
-- [ ] T2 — GREEN: `speccraft-state lint-workflows` (AC1a, AC1b)
-  - [ ] T2.a — `tools/go.mod` + `tools/go.sum` declare `gopkg.in/yaml.v3 v3.0.1` (pinned; measured reachable)
-  - [ ] T2.b — `lint_workflows_cmd.go` parses with `yaml.Node` and discriminates scalar / sequence / `group`+`labels` mapping / statically enumerable `matrix`, and **errors** on any other form
-  - [ ] T2.c — the pin policy: justified only by a `#` comment on the immediately preceding line or trailing the `runs-on:` line; nothing else counts
-  - [ ] T2.d — `--report` emits line-oriented `key<TAB>value` facts (no JSON, no `jq` dependency)
-  - [ ] T2.e — one arm in `main.go`'s `run()` switch
-  - [ ] T2.f — table-driven `lint_workflows_cmd_test.go` covering every handled form plus the unhandled-form fail-closed path
+- [x] T2 — GREEN: `speccraft-state lint-workflows` (AC1a, AC1b)
+  - [x] T2.a — `tools/go.mod` + `tools/go.sum` declare `gopkg.in/yaml.v3 v3.0.1` (pinned; measured reachable)
+  - [x] T2.b — `lint_workflows_cmd.go` parses with `yaml.Node` and discriminates scalar / sequence / `group`+`labels` mapping / statically enumerable `matrix`, and **errors** on any other form
+  - [x] T2.c — the pin policy: justified only by a `#` comment on the immediately preceding line or trailing the `runs-on:` line; nothing else counts
+  - [x] T2.d — `--report` emits line-oriented `key<TAB>value` facts (no JSON, no `jq` dependency)
+  - [x] T2.e — one arm in `main.go`'s `run()` switch
+  - [x] T2.f — table-driven `lint_workflows_cmd_test.go` covering every handled form plus the unhandled-form fail-closed path
   - write the callee before the caller; a forward reference spends build-repair budget
   done: $ go build -C tools -o ../bin/speccraft-state ./cmd/speccraft-state && grep -q 'gopkg.in/yaml.v3' tools/go.mod && grep -q 'gopkg.in/yaml.v3' tools/go.sum && grep -q 'gopkg.in/yaml.v3' tools/cmd/speccraft-state/lint_workflows_cmd.go && grep -q 'lint-workflows' tools/cmd/speccraft-state/main.go && go test -C tools -count=1 ./cmd/speccraft-state/ >/dev/null 2>&1 && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/workflow-runner-policy.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 11
 

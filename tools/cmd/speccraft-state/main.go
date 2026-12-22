@@ -169,6 +169,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return tasksVerify(tvPath, tvRun, stdout, stderr)
 
+	case "lint-workflows":
+		// Spec 0056 AC1a/AC1b: the prospective runner-pin policy and the
+		// fail-closed runs-on grammar, over a workflow directory. Read-only.
+		// Argument parsing lives in the command so this arm stays a dispatch.
+		return lintWorkflowsCmd(args[1:], stdout, stderr)
+
 	case "detect-stack":
 		// Spec 0034: surface the host repo's primary language + effective suite
 		// test command + test-file globs as a versioned JSON envelope. Exit 0 for
@@ -638,5 +644,7 @@ Usage:
   speccraft-state review-commit <spec-dir> <fingerprint>
                                           Record the reviewed fingerprint in spec.md (spec 0035)
   speccraft-state build-repair-log       Report edits admitted while the build was broken (spec 0048)
+  speccraft-state lint-workflows [--report] <dir>
+                                          Prospective runner-pin policy + fail-closed runs-on grammar (spec 0056)
   speccraft-state --version              Print version`)
 }
