@@ -40,15 +40,15 @@ at step 4.
   - write the callee before the caller; a forward reference spends build-repair budget
   done: $ go build -C tools -o ../bin/speccraft-state ./cmd/speccraft-state && grep -q 'gopkg.in/yaml.v3' tools/go.mod && grep -q 'gopkg.in/yaml.v3' tools/go.sum && grep -q 'gopkg.in/yaml.v3' tools/cmd/speccraft-state/lint_workflows_cmd.go && grep -q 'lint-workflows' tools/cmd/speccraft-state/main.go && go test -C tools -count=1 ./cmd/speccraft-state/ >/dev/null 2>&1 && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/workflow-runner-policy.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 11
 
-- [ ] T3 — RED: the lint script's oracles, against PATH stubs (AC1, AC2)
+- [x] T3 — RED: the lint script's oracles, against PATH stubs (AC1, AC2)
   - 13 rows in a new `tests/hooks/lint-ci-script.bats`; all red because `scripts/lint-ci.sh` does not exist. The three AC2 controls — **silent success**, **wrong target**, **invocation failure** — are each a separate row, because absence of a warning is also what a missing binary, an aborted run and a wrong directory produce.
   done: $ test "$(grep -c '^@test' tests/hooks/lint-ci-script.bats)" -eq 13 && grep -qF '@test "lint-ci FAILS when the fixture produces only an UNRELATED lint error"' tests/hooks/lint-ci-script.bats && grep -qF '@test "lint-ci FAILS a SILENT validator that exits 0 and prints no sentinel"' tests/hooks/lint-ci-script.bats && grep -qF '@test "lint-ci FAILS when the validator names a target other than the requested root"' tests/hooks/lint-ci-script.bats && grep -qF '@test "scripts/lint-ci.sh never branches on claude plugin validate'"'"'s exit status"' tests/hooks/lint-ci-script.bats
 
-- [ ] T4 — GREEN: `scripts/lint-ci.sh` (AC1, AC2)
-  - [ ] T4.a — the pinned `actionlint` over `.github/workflows/`, failing on any finding against the shipped workflows
-  - [ ] T4.b — the two generated label fixtures: the invalid one must produce the **runner-label diagnostic specifically**, the valid control must not
-  - [ ] T4.c — `speccraft-state lint-workflows` invoked over the workflow dir
-  - [ ] T4.d — `claude plugin validate .` gated on the `Validation passed` sentinel **and** the requested root named in the output; a non-zero invocation fails on its own; any hook-quoting warning fails
+- [x] T4 — GREEN: `scripts/lint-ci.sh` (AC1, AC2)
+  - [x] T4.a — the pinned `actionlint` over `.github/workflows/`, failing on any finding against the shipped workflows
+  - [x] T4.b — the two generated label fixtures: the invalid one must produce the **runner-label diagnostic specifically**, the valid control must not
+  - [x] T4.c — `speccraft-state lint-workflows` invoked over the workflow dir
+  - [x] T4.d — `claude plugin validate .` gated on the `Validation passed` sentinel **and** the requested root named in the output; a non-zero invocation fails on its own; any hook-quoting warning fails
   done: $ test -x scripts/lint-ci.sh && grep -qF 'Validation passed' scripts/lint-ci.sh && grep -qF 'claude plugin validate' scripts/lint-ci.sh && grep -qF 'lint-workflows' scripts/lint-ci.sh && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/lint-ci-script.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 13
 
 - [ ] T5 — RED: `lint.yml`'s trigger surface, from parsed YAML (AC6a, AC2)
