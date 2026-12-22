@@ -1073,6 +1073,16 @@ A hermetic lint job, plus the fixes it would have caught.
   as a guard, but that is a separate cleanup.
 - Any change to the **release pipeline** itself, and any version bump, tag or
   merge. The 2026-12-10 operator ruling to publish nothing still stands.
+
+  ⚠ **ONE AUTHORISED EXCEPTION, 2026-12-22.** The lint's first real run flagged
+  `release.yml:86` (`sha256sum *.tar.gz`, SC2035) and the operator ruled to fix
+  it as `sha256sum -- *.tar.gz`. Recorded so this boundary and the diff do not
+  silently contradict each other. The `--` form, not SC2035's other suggestion
+  `./*`, because `./` would prefix every `checksums.txt` entry and break
+  `verify-release.sh`'s bare-filename lookup — the lint would have reported
+  success while every release's self-verification failed. The change alters no
+  version, tag or published artifact, so the publish hold is untouched and
+  still in force. Full record: `plan.md` §9.
 - **Backfilling specs 0042–0046** into `specs/domains/` (five closed specs cited
   in zero domain files). That is a `/speccraft:sync` backfill, not a lint.
 - Fixing the **one-line-function blindness in any sweep other than**

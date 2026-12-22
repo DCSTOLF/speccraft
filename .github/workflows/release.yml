@@ -83,7 +83,15 @@ jobs:
         # complete, correctly-named entry for every platform (the per-arch
         # artifacts collide under merge-multiple). Bare filenames match what
         # install-binaries.sh and verify-release.sh expect.
-        run: cd dist && sha256sum *.tar.gz > checksums.txt
+        #
+        # `--`, NOT `./` (spec 0056, actionlint SC2035). Both silence the lint,
+        # but they are not interchangeable: `./*.tar.gz` would write
+        # `./speccraft-….tar.gz` into checksums.txt, and verify-release.sh:58
+        # looks entries up with `awk -v f="$tarball" '$2 == f'` against a BARE
+        # filename — so every release's self-verification would fail with "no
+        # checksum entry" while the lint reported success. `--` ends option
+        # parsing and leaves the printed names bare.
+        run: cd dist && sha256sum -- *.tar.gz > checksums.txt
 
       - name: Create release
         uses: softprops/action-gh-release@v2

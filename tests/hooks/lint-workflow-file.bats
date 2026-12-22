@@ -212,6 +212,65 @@ PY
   printf '%s\n' "$body" | grep -qF 'go mod download' || { echo "the Go parser's modules must be fetched explicitly"; false; }
 }
 
+# The first real finding the Lint workflow produced, pinned locally so it
+# cannot come back. actionlint flagged `cd dist && sha256sum *.tar.gz` in
+# release.yml (SC2035: an unprefixed glob lets a name beginning with `-` be read
+# as an option).
+#
+# THE OBVIOUS FIX WOULD HAVE BROKEN EVERY RELEASE. SC2035 suggests `./*glob*`
+# OR `-- *glob*`, and they are not interchangeable here: `./*.tar.gz` makes
+# sha256sum print `./speccraft-….tar.gz` into checksums.txt, while
+# `verify-release.sh:58` looks entries up with `awk -v f="$tarball" '$2 == f'`
+# against a BARE filename. Every release's self-verification would have died
+# with "no checksum entry", and the lint would have reported success. So this
+# row asserts BOTH halves: option-safe AND bare. One without the other is a
+# regression in the opposite direction.
+#
+# Scope note: release.yml is in this spec's Out of scope ("any change to the
+# release pipeline itself"). The one-token fix was authorised by the operator
+# on 2026-12-22 as a narrow exception — see `plan.md` §9. It changes no version,
+# no tag, and publishes nothing, so it does not touch what the hold protects.
+@test "release.yml's checksum glob is option-safe AND keeps checksums.txt entries bare" {
+  rel="$WORKFLOWS/release.yml"
+  [ -f "$rel" ]
+
+  # Every scan below uses the `grep -qE` spelling, which `tests-portability-sweep`
+  # already exempts as a scanner PATTERN rather than an execution. That is not a
+  # dodge, it is what this usage is — but the alternative was instructive: an
+  # earlier draft extracted the line with a bare `grep 'sha256sum'`, which the
+  # sweep correctly flagged as an execution it could not classify. Widening the
+  # filter to exempt a bare `grep '…'` would have hidden a genuine GNU execution
+  # appearing LATER ON THE SAME LINE — the exact blindness AC6 exists to close.
+  # So the test changed, not the filter.
+  local body
+  body="$(sed 's/#.*//' "$rel")"
+
+  printf '%s\n' "$body" | grep -qE 'sha256sum' || {
+    echo "no checksum-generating line found in release.yml — re-derive this row"; false; }
+
+  # Option-safe: the glob must be guarded, or a dash-leading filename becomes a flag.
+  printf '%s\n' "$body" | grep -qE 'sha256sum[[:space:]]+(--|\./)' || {
+    echo "SC2035: the checksum glob must be guarded with -- or ./ ; release.yml has:"
+    printf '%s\n' "$body" | grep -nE 'sha256sum'
+    false
+  }
+
+  # Bare: and it must NOT be the ./ form, which prefixes every entry and breaks
+  # verify-release.sh's exact field match.
+  printf '%s\n' "$body" | grep -qE 'sha256sum[[:space:]]+\./' && {
+    echo "the ./ form prefixes checksums.txt entries with ./ and breaks"
+    echo "verify-release.sh:58 (awk '\$2 == f' on a bare filename). Use -- instead:"
+    printf '%s\n' "$body" | grep -nE 'sha256sum'
+    false
+  }
+
+  # And the consumer this protects still matches on a bare field 2, so the row
+  # above is guarding a contract that is actually still in force.
+  grep -qF "awk -v f=\"\$tarball\" '\$2 == f { print \$1 }'" "$PLUGIN_DIR/scripts/verify-release.sh" || {
+    echo "verify-release.sh no longer matches checksum entries by bare filename;"
+    echo "re-derive this row rather than trusting it"; false; }
+}
+
 # CONTROL — green before and after by design. `lint.yml` is additive; the moment
 # it starts editing `ci.yml`'s triggers or relaxing the credential gate on
 # auto-tag, this spec has silently become a release-pipeline change, which is

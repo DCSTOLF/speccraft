@@ -463,7 +463,7 @@ Each step names its file, its rows, and why the RED is red. Full per-task
 - All step-20 tests pass.
 
 ### Step 22 — close gate (VERIFY) — AC7
-- Suite green at **1340**, cross-checked with `bats --count tests/hooks` **and**
+- Suite green at **1341**, cross-checked with `bats --count tests/hooks` **and**
   `cat tests/hooks/*.bats | grep -c '^@test'`; `go test -C tools ./...` green;
   `speccraft-drift scan-all` clean with no tracked change under `bin/` or
   `tools/bin/`; the floor and its derivation recorded in `plan.md`;
@@ -498,7 +498,7 @@ simply never closes.
 
 ## 6. Row-count floor (AC7)
 
-**1223 + 12 + 105 = 1340.** The `12` is **AC6's stated fixture count, read from
+**1223 + 12 + 106 = 1341.** The `12` is **AC6's stated fixture count, read from
 AC6's table** — it is not re-derived here, and the suite re-asserts it through
 `SWEEP_FIXTURE_COUNT` (§1 decision 7), so a thirteenth fixture added without
 bumping AC6's number reds that row rather than silently passing. The `105` is
@@ -508,7 +508,7 @@ every other criterion's rows:
 |---|---|---|---|---|
 | `tests/hooks/workflow-runner-policy.bats` (new) | 1a, 1b | 0 | 11 | 11 |
 | `tests/hooks/lint-ci-script.bats` (new) | 1, 2 | 0 | 13 | 13 |
-| `tests/hooks/lint-workflow-file.bats` (new) | 6a | 0 | 8 | 8 |
+| `tests/hooks/lint-workflow-file.bats` (new) | 6a + the release.yml finding | 0 | 9 | 9 |
 | `tests/hooks/glob-guard.bats` (new) | 3 | 0 | 9 | 9 |
 | `tests/hooks/lib-shell-parity-globs.bats` (new) | 3, 3a, 4, 5 | 0 | 27 | 27 |
 | `tests/hooks/pm-new-preflight.bats` | 3 | 4 | 8 | 12 |
@@ -519,12 +519,14 @@ every other criterion's rows:
 | `tests/hooks/tests-portability-sweep.bats` | 6 | 4 | **16** (= AC6's 12 + 4) | 20 |
 | `tests/hooks/spec-review-shell-parity.bats` | 4 (harness) | 34 | 0 | 34 |
 
-`105 = 11 + 13 + 8 + 9 + 27 + 8 + 8 + 11 + 3 + 3 + 4` — the sweep contributes
+`106 = 11 + 13 + 9 + 9 + 27 + 8 + 8 + 11 + 3 + 3 + 4` (the `9` for
+`lint-workflow-file.bats` was 8 at planning time; the ninth row is the
+release.yml finding recorded in §9) — the sweep contributes
 only its **4** non-fixture rows here, because its twelve fixture rows are the
 AC6 term. Row counts are `-eq`; pattern-occurrence counts stay `-ge`. The 2
 pre-existing `# skip` rows (0055's credit-gated live smoke) remain, and the
 chmod rows add further skips **only under uid 0** — TAP counts a skip as `ok`,
-so the 1340 figure is uid-independent.
+so the 1341 figure is uid-independent.
 
 **Override budget: 0 planned.** Shell is not guard-gated
 (`conventions.md:574`). The Go work rides the `run()` seam, so each RED is a
@@ -595,3 +597,46 @@ sequencing) against the session cap of 10 — write the callee first, always.
 - **Release state** → the 2026-12-10 operator ruling stands: publish nothing, no
   version bump, no tag, no merge. Verify release state from the repo, never
   from notes.
+
+## 9. Authorised scope exception — `release.yml:86` (2026-12-22)
+
+The spec's Out of scope excludes *"any change to the release pipeline itself"*.
+One such change is in this spec's diff, by explicit operator ruling, and it is
+recorded here rather than absorbed silently.
+
+**What happened.** `lint.yml` fires on every branch, so the T6 push was the
+first real `actionlint` run — the one gate no bats row can exercise, since
+`actionlint` is absent from this host and from both of CI's bats jobs.
+Provisioning passed, `ci.yml` and `lint.yml` came back clean (including
+`lint.yml`'s `on: push:` null-value form, which was an open risk), and the
+`actionlint-shipped` gate failed on exactly one finding:
+
+```
+.github/workflows/release.yml:86:9: shellcheck reported issue in this script:
+  SC2035:info:1:22: Use ./*glob* or -- *glob* so names with dashes won't
+  become options [shellcheck]
+86 |         run: cd dist && sha256sum *.tar.gz > checksums.txt
+```
+
+**Why the obvious fix was wrong.** SC2035 offers two remedies and they are NOT
+interchangeable here. `./*.tar.gz` makes `sha256sum` print
+`./speccraft-….tar.gz` into `checksums.txt`, while `verify-release.sh:58`
+resolves entries with `awk -v f="$tarball" '$2 == f { print $1 }'` against a
+**bare** filename, and `install-binaries.sh:77` greps the same file. Taking the
+first remedy would have broken **every release's self-verification** — failing
+with "no checksum entry" — while the lint reported success. `--` ends option
+parsing and leaves the printed names bare, satisfying both.
+
+**The decision and its limits.** The operator ruled for the `--` form on
+2026-12-22, over the alternatives of excluding `release.yml` from the gate,
+suppressing SC2035 repo-wide, or shipping a permanently red lint. The change
+alters no version, no tag and no published artifact, so it does not touch what
+the publish hold protects; the hold itself is unchanged and still in force.
+
+**What it cost in rows.** `tests/hooks/lint-workflow-file.bats` gains a ninth
+row asserting **both** halves — option-safe AND bare — because either one alone
+is a regression in the opposite direction. Both are mutation-proved: `./*`
+reds it and a bare `*` reds it. The row also re-checks that
+`verify-release.sh` still matches on a bare field 2, so it is guarding a
+contract that is actually still in force rather than one it assumes. That moves
+the floor from 1340 to **1341** and this file's term from 8 to 9 (§6).

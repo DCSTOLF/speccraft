@@ -53,7 +53,7 @@ at step 4.
 
 - [x] T5 — RED: `lint.yml`'s trigger surface, from parsed YAML (AC6a, AC2)
   - 8 rows in a new `tests/hooks/lint-workflow-file.bats`; all red because `.github/workflows/lint.yml` does not exist. Two of them are **bite** rows run against mutated copies under `$TEST_DIR`, so the trigger and `paths-ignore` assertions cannot be asserting a constant.
-  done: $ test "$(grep -c '^@test' tests/hooks/lint-workflow-file.bats)" -eq 8 && grep -qF '@test "lint.yml triggers on pushes to EVERY branch, not only main"' tests/hooks/lint-workflow-file.bats && grep -qF '@test "lint.yml declares NO paths-ignore key at any level"' tests/hooks/lint-workflow-file.bats && grep -qF '@test "the paths-ignore row BITES on a fixture copy that adds one under push"' tests/hooks/lint-workflow-file.bats && grep -qF '@test "ci.yml'"'"'s triggers and credential-gated job boundaries are UNCHANGED"' tests/hooks/lint-workflow-file.bats
+  done: $ test "$(grep -c '^@test' tests/hooks/lint-workflow-file.bats)" -eq 9 && grep -qF '@test "lint.yml triggers on pushes to EVERY branch, not only main"' tests/hooks/lint-workflow-file.bats && grep -qF '@test "lint.yml declares NO paths-ignore key at any level"' tests/hooks/lint-workflow-file.bats && grep -qF '@test "the paths-ignore row BITES on a fixture copy that adds one under push"' tests/hooks/lint-workflow-file.bats && grep -qF '@test "ci.yml'"'"'s triggers and credential-gated job boundaries are UNCHANGED"' tests/hooks/lint-workflow-file.bats
 
 - [x] T6 — GREEN: `.github/workflows/lint.yml` (AC6a)
   - [x] T6.a — `on: push` with no branch filter, `on: pull_request: branches: [main]`, and **no `paths-ignore` at any level**
@@ -62,7 +62,7 @@ at step 4.
   - [x] T6.d — pinned `actionlint` and pinned `claude` fetches, then `scripts/lint-ci.sh`
   - [x] T6.e — `ci.yml` byte-unchanged
   - ⚠ every grep below runs over the file with **comments stripped**. The raw-file form was unsatisfiable: `lint.yml` documents *why* it avoids `paths-ignore`, a retired `macos-14` label and secrets, so the raw counts are 2/1/1 while the real properties are 0/0/0. An assertion a code comment can satisfy cannot detect the code's removal — measured, after a mutation that deleted `cache: false` left the matching bats row green (`plan.md` §5).
-  done: $ test -f .github/workflows/lint.yml && b=$(sed 's/#.*//' .github/workflows/lint.yml) && test "$(printf '%s\n' "$b" | grep -c 'paths-ignore')" -eq 0 && test "$(printf '%s\n' "$b" | grep -c 'macos')" -eq 0 && test "$(printf '%s\n' "$b" | grep -c 'secrets\.')" -eq 0 && printf '%s\n' "$b" | grep -qF 'cache: false' && printf '%s\n' "$b" | grep -qF 'scripts/lint-ci.sh' && go build -C tools -o ../bin/speccraft-state ./cmd/speccraft-state && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/lint-workflow-file.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 8
+  done: $ test -f .github/workflows/lint.yml && b=$(sed 's/#.*//' .github/workflows/lint.yml) && test "$(printf '%s\n' "$b" | grep -c 'paths-ignore')" -eq 0 && test "$(printf '%s\n' "$b" | grep -c 'macos')" -eq 0 && test "$(printf '%s\n' "$b" | grep -c 'secrets\.')" -eq 0 && printf '%s\n' "$b" | grep -qF 'cache: false' && printf '%s\n' "$b" | grep -qF 'scripts/lint-ci.sh' && go build -C tools -o ../bin/speccraft-state ./cmd/speccraft-state && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/lint-workflow-file.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 9
 
 - [ ] T7 — REFACTOR: extract the self-tested parity harness (AC4)
   - `require_zsh`/`in_shell`/`in_shell_with`/`parity`/`parity_lib` move to `tests/hooks/helpers/shell-parity.bash`; `spec-review-shell-parity.bats` loads it. One harness, two consumers — never a second harness. Its 34 existing rows staying green is the whole oracle.
@@ -164,10 +164,10 @@ at step 4.
   done: $ grep -q 'setopt local_options null_glob' .speccraft/conventions.md && grep -q 'review_subagent_active_list' .speccraft/conventions.md && grep -q 'External-tool boundaries' .speccraft/conventions.md && o=$(PATH="$PWD/bin:$PATH" bats tests/hooks/review-dispatch-docs.bats 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 32
 
 - [ ] T22 — Close gate: the floor, both oracles, Go, drift (AC7) **[600s]**
-  - [ ] T22.a — the suite is green at exactly **1340**, cross-checked two ways, never with `find`
+  - [ ] T22.a — the suite is green at exactly **1341**, cross-checked two ways, never with `find`
   - [ ] T22.b — `go test -C tools -count=1 ./...` green on every package
   - [ ] T22.c — `speccraft-drift scan-all` clean, and no tracked change under `bin/` or `tools/bin/`
-  - [ ] T22.d — the floor and its derivation `1223 + 12 + 105 = 1340` recorded in `plan.md`, with AC6 named as the source of the `12`
+  - [ ] T22.d — the floor and its derivation `1223 + 12 + 106 = 1341` recorded in `plan.md`, with AC6 named as the source of the `12`
   - [ ] T22.e — `tasks-verify` structural (no `--run` inside any predicate)
   - ⚠ the predicate does **not** read `changelog.md`: `/speccraft:spec:close` runs this gate at step 2 and writes the changelog at step 4, so the file does not exist yet (`plan.md` §5). Recording the derivation there is a close-time obligation no predicate can check.
-  done: $ o=$(PATH="$PWD/bin:$PATH" bats tests/hooks 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 1340 && test "$(cat tests/hooks/*.bats | grep -c '^@test')" -eq 1340 && go test -C tools -count=1 ./... >/dev/null 2>&1 && grep -qF '1223 + 12 + 105 = 1340' specs/0056-portability-lint/plan.md && test -z "$(git status --porcelain bin tools/bin)"
+  done: $ o=$(PATH="$PWD/bin:$PATH" bats tests/hooks 2>&1) && test "$(printf '%s\n' "$o" | grep -cE '^not ok')" -eq 0 && test "$(printf '%s\n' "$o" | grep -cE '^ok ')" -eq 1341 && test "$(cat tests/hooks/*.bats | grep -c '^@test')" -eq 1341 && go test -C tools -count=1 ./... >/dev/null 2>&1 && grep -qF '1223 + 12 + 106 = 1341' specs/0056-portability-lint/plan.md && test -z "$(git status --porcelain bin tools/bin)"

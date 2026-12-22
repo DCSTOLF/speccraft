@@ -136,8 +136,19 @@ executing_files() {
   #     a sandbox, so a widened entry must red. An exact-match assertion cannot
   #     spell the grant any other way, and a membership check would defeat the
   #     purpose of pinning it.
+  #   lint-workflow-file — added by spec 0056. It names the GNU checksum tool as
+  #     the NEEDLE of a `grep -qE`, reading `.github/workflows/release.yml` to assert
+  #     that its checksum glob is `--`-guarded AND still prints bare filenames.
+  #     The row exists because actionlint's SC2035 offers two remedies that are
+  #     not interchangeable: `./*.tar.gz` would prefix every `checksums.txt`
+  #     entry and break `verify-release.sh`'s bare-filename lookup, so the lint
+  #     would report success while every release's self-verification failed.
+  #     Rewording is not available: the string being asserted about IS the tool
+  #     name in the workflow, and spelling it `sha256(sum)?` to dodge this
+  #     scanner would hide a real execution from it later.
   expected="$(printf '%s\n' \
     fixtures/spec-review-payload/responses/historical/r4-claudep.out \
+    lint-workflow-file.bats \
     review-subagent-agent.bats \
     spec-review-round-runbook.bats \
     frontmatter-writer-guard.bats \
