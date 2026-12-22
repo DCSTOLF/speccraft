@@ -16,6 +16,12 @@ set -euo pipefail
 pm_next_id() {
   local tree="$1"
   local max=0 d n
+  # Spec 0056 AC3 — an unmatched `[0-9][0-9][0-9][0-9]-*` is a FATAL expansion
+  # error under zsh, which is the shell the command bodies source this lib into
+  # on macOS. The `[ -d ]` guard below stays: with `null_glob` it is dead on the
+  # unmatched path, and still live against a path that vanishes between the
+  # expansion and the loop body.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   if [ -d "$tree" ]; then
     for d in "$tree"/[0-9][0-9][0-9][0-9]-*; do
       [ -d "$d" ] || continue

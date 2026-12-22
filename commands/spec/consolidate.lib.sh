@@ -151,6 +151,11 @@ consolidate_routing_seed() {
 # model-tier and confirm-gated — this helper only supplies the deterministic list.
 consolidate_existing_domains() {
   local root="$1" dir d base
+  # Spec 0056 AC3 — fatal under zsh when `specs/domains/` exists and is empty,
+  # which is the state of a repo on the day it starts consolidating. Note the
+  # `[ -e ]` guard below filters NOTHING beyond existence: it accepts a
+  # DIRECTORY named `x.md`. That is stated, not fixed, here.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   dir="$root/specs/domains"
   [ -d "$dir" ] || return 0
   for d in "$dir"/*.md; do
@@ -377,6 +382,8 @@ consolidate_marker_state() {
 # AC11 / B4.
 consolidate_backfill_candidates() {
   local repo="$1" d base
+  # Spec 0056 AC3 — same hazard as `consolidate_existing_domains` above.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   for d in "$repo"/specs/*/; do
     base="$(basename "$d")"
     [ "$base" = "domains" ] && continue

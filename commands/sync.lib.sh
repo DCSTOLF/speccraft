@@ -176,6 +176,12 @@ sync_apply_member_plan() {
 sync_resolve_design_dir() {
   local root="$1" id="$2" m
   local -a matches=()
+  # Spec 0056 AC3 — zsh's default `nomatch` makes an unmatched glob a FATAL
+  # expansion error, so without this the loop below kills the interpreter on an
+  # empty or absent `design/` tree and the `[ -d ]` guard is never reached.
+  # `local_options` restores the caller's options when this function returns,
+  # including on the ambiguity path below.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   for m in "$root"/design/"$id"-*/; do
     [ -d "$m" ] && matches+=("${m%/}")
   done

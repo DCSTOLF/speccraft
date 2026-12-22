@@ -1,0 +1,82 @@
+name: Lint
+
+# WHY THIS IS A SEPARATE WORKFLOW AND NOT A JOB IN ci.yml (spec 0056 AC6a).
+#
+# ci.yml fires only on push/PR to `main`, and both of its triggers carry a
+# paths-ignore list that includes `specs/**`. A lint whose entire value is
+# catching a dead runner label the day it dies cannot live behind that trigger:
+# `macos-14` was retired and went unnoticed for roughly eight weeks precisely
+# because no qualifying event occurred in the interval, and both macOS jobs then
+# cancelled in under a second with zero steps — which reads like a human
+# cancelled the run. The real cause appeared only in a check-run annotation.
+#
+# So this workflow deliberately fires on EVERY branch and declares no
+# paths-ignore at any level. It is cheap-hermetic to afford that: one
+# ubuntu-latest job, no macOS runner, no secrets.
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    name: Workflow and plugin lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # cache: false is REQUIRED, not an optimisation choice (AC2). The
+      # cold-provisioning guarantee is that this job fetches what it needs from
+      # scratch on every run; a warm module cache would let the job pass here
+      # while being unbuildable on a genuinely cold runner, which is the class
+      # every other row in this spec would also miss.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.3"
+          cache: false
+
+      - name: Fetch Go modules
+        working-directory: tools
+        run: go mod download
+
+      - name: Build speccraft-state
+        run: go build -C tools -o ../bin/speccraft-state ./cmd/speccraft-state
+
+      # BOTH external tools are PINNED, and both are resolved by explicit path
+      # rather than from PATH. The oracle in scripts/lint-ci.sh is output TEXT,
+      # so a release that rewords a diagnostic silently changes what this gate
+      # tests — and a pin the script then bypasses via PATH is not a pin.
+      - name: Install pinned actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.7"
+        run: |
+          set -euo pipefail
+          mkdir -p .lint-tools
+          curl -fsSL -o /tmp/actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          tar -xzf /tmp/actionlint.tar.gz -C .lint-tools actionlint
+          chmod +x .lint-tools/actionlint
+          .lint-tools/actionlint --version
+
+      - name: Install pinned claude CLI
+        env:
+          CLAUDE_CLI_VERSION: "2.1.322"
+        run: |
+          set -euo pipefail
+          mkdir -p .lint-tools
+          npm install --no-save --silent "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}"
+          ln -sf "$PWD/node_modules/.bin/claude" .lint-tools/claude
+          .lint-tools/claude --version
+
+      # Absolute paths, set ONCE. An earlier draft set these relatively in env:
+      # and then re-exported them with $PWD prepended in the run: block — two
+      # places holding the same fact, which is how one of them goes stale. The
+      # paths must be absolute because scripts/lint-ci.sh tests them with
+      # `[ -x ]` and reports a named invocation failure if they do not resolve.
+      - name: Run the portability lint
+        env:
+          SPECCRAFT_LINT_ACTIONLINT: ${{ github.workspace }}/.lint-tools/actionlint
+          SPECCRAFT_LINT_CLAUDE: ${{ github.workspace }}/.lint-tools/claude
+        run: |
+          set -euo pipefail
+          PATH="$PWD/bin:$PATH" bash scripts/lint-ci.sh

@@ -171,6 +171,10 @@ ws_manifest_body() {
 ws_detect_members() {
   local root="$1" child base kind
   local -a found=()
+  # Spec 0056 AC3 — see `sync_resolve_design_dir`. An unmatched `"$root"/*` is
+  # fatal under zsh; the `[ -e ]` guard below stays, dead on the unmatched path
+  # and live against the TOCTOU window.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   for child in "$root"/*; do
     [ -e "$child" ] || continue
     base="$(basename "$child")"

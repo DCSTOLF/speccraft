@@ -193,6 +193,25 @@ Introduced by spec 0048, extending spec 0035's `atomicRename` seam and spec 0049
   assertion still distinguishes it from every earlier step the same breakage disables.
   This is spec 0049's "prove every negative assertion bites" applied to injection.
 
+- **Prefer the package's own FUNCTION seam over a filesystem fault — including in
+  shell (spec 0055).** Two successive filesystem injections for the same shell
+  test failed on macOS: `chmod 0500` violated this section's own
+  uid-independence rule, and pre-creating the writer's private
+  `.quarantine.tmp.$$` as a **non-empty** directory failed too, for a cause that
+  is **still unidentified** (`$$` ruled out — one row calls the function
+  directly with no `run` fork; a symlinked `TMPDIR` reproducing the macOS
+  `/var/folders` shape does not reproduce it; there is no `rm -r` in the call
+  chain). The real defect was that the row depended on a **private temp-file
+  name inside the code under test**, and that coupling is what made it
+  platform-sensitive at all. Overriding `review_round_quarantine` itself — a
+  shell function, redefined in the `.bats` file — is uid-independent by
+  construction and immune to any future change to that temp name. Two
+  obligations come with it: the stub records its **arguments**, not merely the
+  fact of the call, so a caller reaching the seam with the wrong positionals
+  cannot look correct; and an `assert_<thing>_was_attempted` helper closes the
+  silent-pass direction, because a renamed production function would leave the
+  override defining a dead name while the REAL writer succeeded. Mutation-test
+  both directions.
 ### One shared parser entrypoint, pinned by a source-scan assertion
 
 Introduced by spec 0036.
@@ -622,6 +641,160 @@ form, so the caller's handler is destroyed silently.
   `_review_round_cleanup` in `commands/spec/review.lib.sh` (spec 0052), pinned on a
   clean round and an interrupted one.
 
+### A sourced lib must behave identically under bash and zsh — pinned by EXECUTING its function bodies in both
+
+Introduced by spec 0054, found by the first cross-model review of its diff, 24
+commits in. **zsh does not word-split an unquoted parameter expansion**, and a
+`commands/**/*.lib.sh` is `source`d into the caller's shell — which on macOS is
+zsh.
+
+- **Sourcing is not the test.** `tests/hooks/lib-zsh-safety.bats` proved every
+  review lib *sources* under zsh and had done so for three specs. Nothing had
+  ever *executed* a function body there, and the bodies are where the shells
+  disagree. Four defects shipped behind that gap, all macOS-fatal:
+  - `$digest "$p"` holding `shasum -a 256` execs a command name containing a
+    space, so every digest — the whole attestation chain and the tree snapshot —
+    fails. Wrap the resolved primitive (`_review_digest_exec`).
+  - `for x in $LIST` iterates **once**, with the whole list as one element. The
+    tier table, the outcome tokens, the mode enum, the effort/model enums and the
+    volatile set all answered "no" to everything. Chop with POSIX parameter
+    expansion (`_review_list_has`), no subprocess.
+  - `$RANDOM` is **inherited by a command-substitution subshell** under zsh, so
+    `$$-$RANDOM` names collide, `mv` nests one directory inside the other and
+    returns 0, and one caller's cleanup deletes the other's data. Take uniqueness
+    from `mktemp -d` and refuse an existing final path before `mv`.
+  - An `exec 9<&0` / `exec 9<&-` pair inside a function runs in the **caller**
+    and closes its fd 9, taking an `exec 9>lock; flock 9` advisory lock with it.
+    Redirect on the subshell (`<&0`), never on the caller.
+  - **An unmatched glob is a FATAL error in zsh**, so `for entry in "$parent"/*`
+    aborts the whole function when the pattern matches nothing. Spec 0055 found
+    both of `review_round_sweep`'s loops this way, and the second
+    (`"$parent"/.building-*`) is unmatched in the **normal** case — so under zsh
+    the sweep reported published rounds and then **died**, reclaiming no
+    abandoned builder and returning non-zero to its caller. Enumerate with
+    `find` fed through a **here-doc**, so the loop body stays in the current
+    shell, with `LC_ALL=C sort` preserving the glob's deterministic order.
+    `review_subagent_active_list` already did exactly this, with a comment
+    naming the hazard; the sweep violated the repo's own written rule twice.
+    ⚠ **`|| true` does NOT rescue this.** `nomatch` kills the whole script, not
+    just the function: a probe calling `f "$empty" || printf 'rc=%s\n' "$?"`
+    printed the diagnostic and then **nothing** — neither the `rc=` nor a
+    following marker. A `[ -e "$d" ] || continue` guard inside the loop is the
+    **bash-only** defence (bash leaves the unmatched glob as one literal
+    element) and under zsh never runs at all, so its presence is the MARKER of
+    this bug rather than a fix for it.
+  - **A re-declared `local` inside a loop PRINTS to stdout under zsh** (spec
+    0055, a class nobody predicted). `zsh`'s `typeset` echoes an
+    already-declared parameter, so `review_reviewers_table_valid` emitted
+    `row='| codex | … |'` as its return value from the second iteration onward
+    and the caller read that as the verdict instead of `ok`. **Declare every
+    `local` once, at the top of the function; never re-declare one inside a
+    loop.** Mechanism, confirmed directly rather than inferred:
+    `zsh -c 'f() { local a; a=1; local a; a=2; }; echo "[$(f)]"'` prints
+    `[a=1]`, bash prints `[]`.
+- **The pin:** a parity harness that runs the same script under both shells and
+  compares the outputs, with **two self-check rows** — one proving the harness
+  detects a genuine difference, one proving it agrees on a stable probe — without
+  which the whole file passes vacuously. zsh is **required**, never
+  silent-skipped (specs 0029/0030's rule).
+- **Parity covers every helper a spec TOUCHES, not only the ones it adds (spec
+  0055).** Both of `review_round_sweep`'s fatal globs were in a function the
+  spec was already modifying for another reason, and **1,200 green bats rows
+  could not see either defect, because bats runs under bash.** The parity rows
+  are the only thing in the suite that would ever have caught them. A manual
+  zsh exercise recorded in `tasks.md` is **not** the same as a committed row,
+  and the review round was right to say so.
+- **The oracle is RUNNING the function, not reading it (spec 0055).** A
+  generalisation sweep for the re-declared-`local` class reported seven further
+  hits and **all seven were artifacts**: `consolidate.lib.sh`'s `want` at
+  `:250`/`:272` sits in **mutually exclusive `case` arms**, so no execution path
+  declares it twice. Proved by driving `consolidate_apply_delta` through all
+  four arms under both shells — stdout empty, rc identical, eight runs. An awk
+  tokeniser that ignores `case` arms over-reports; do not act on a static sweep
+  of a shell file without executing the paths it names.
+- **A rejected fix, recorded so it is not re-proposed.** The padded
+  `case " $list " in *" $item "*)` idiom is wrong here: the item lands on the
+  **pattern** side, so a glob character matches more than itself, and it already
+  accepted `model = "opus sonnet"` as one valid model because that is a
+  contiguous substring of the enum list.
+- **The honest limit.** A parity test **cannot** catch a defect both shells share.
+  `review_tree_snapshot` returned `sort`'s exit status with git's errors
+  discarded, so outside a work tree the snapshot was empty AND successful — and
+  two empty snapshots compare equal, so the before/after check passed while
+  detecting nothing. That needed its own row. Parity is additive coverage, not a
+  substitute for checking the status of the command that produces the data.
+
+### A helper's PROCEED token is never a recordable outcome
+
+Introduced by spec 0054, round 8. `review_budget_check` and
+`review_subagent_preflight` echo `ok` to mean "continue"; `review_subagent_collect`
+adopted the same shape, and the runbook **recorded** `ok` into the outcomes file.
+That file is read as `<agent> <outcome> <rest>` against a closed outcome
+vocabulary, so a recorded `ok` hit the unknown-token arm and **aborted the whole
+round with exit 2 at its first predicate**. Every successful subagent round died,
+and no test saw it because both helpers were individually correct.
+
+- **The rule.** A proceed signal and an outcome vocabulary are two namespaces. A
+  caller **branches** on `ok`; it never stores it. If a helper's output can be
+  either, the caller's first act is to discriminate.
+- **The structural half.** Give the outcome vocabulary a registered table and
+  scan it in **both** directions: every token the libs emit must be registered,
+  and every registered token must be emitted somewhere
+  (`REVIEW_FAILURE_REASONS` + `review_failure_reason_known`). Without the first
+  half, nothing can tell a new reason from a **typo** of an existing one — and a
+  typo'd reason is recorded, classified as a non-verdict, and reported to the
+  operator as if it meant something. Without the second half, a registered token
+  nothing emits is either dead vocabulary or a sign the emitting path was lost in
+  a refactor, and either way the operator can never see it.
+
+### A status-bearing helper read through a substitution has had its status discarded
+
+Introduced by spec 0054, rounds 8 and 9, which hit four variants of one shape:
+**a failure that is structurally invisible to its caller.**
+
+- **`printf 'x: %s\n' "$(helper)"` throws away `helper`'s exit status.** The
+  vendor flag was printed this way, so a helper exiting 2 produced
+  `single_vendor_approval: ` with an empty value and rc 0 — a failure reported as
+  success. Assign first (`v="$(helper)" || return $?`), then print.
+- **`grep -c` prints `0` AND exits 1,** so a `grep -c … || printf '0'` fallback
+  runs *as well*, printing `0` twice.
+- **In POSIX awk, `exit` inside a main rule still runs `END`** — a parser that
+  printed its value in both places printed it twice.
+- **`[ "$x" -gt "$y" ]` on a non-integer exits 2, which `if` reads as FALSE.** A
+  malformed completion stamp therefore admitted a late verdict as on time;
+  validate the integer explicitly, as the sibling helper already did.
+- **The ordering corollary: resolve every failable value BEFORE the first durable
+  write.** `review_finalize_round` resolved the vendor flag *after* promoting the
+  snapshot and stamping the fingerprint, so one unresolvable agent left both
+  written and then returned 2 — a partially committed round that reads as a
+  failed one. Durable writes go last, after everything that can refuse has
+  refused.
+
+### An `awk` range must not use an interval in its END pattern, and `awk` closes a range on its own start line
+
+Introduced by spec 0054's first CI run, from a test this spec wrote —
+`awk '/[Tt]imeout .*protocol/,/^#{2,3} /'` — two bugs that compose into a silent
+one.
+
+- **mawk does not implement interval expressions** (this devcontainer's awk, and
+  Debian's default), so the end pattern matched **nothing**, the range ran to EOF,
+  and the count happened to come out plausible. Spec 0050 already recorded the
+  interval trap for `awk`; this is the same trap inside a range.
+- **An awk that DOES implement intervals closed the range on its own START
+  line**, because the section header matched `^#{2,3} ` too. `sed` ranges never
+  close on the start line. So one expression meant "the whole file" on one
+  platform and "one line" on the other, and neither was the section intended.
+- **Use `sed -n '/start/,/^## [0-9]/p'`** — no interval needed, and no
+  start-line closure — and check the extraction is non-empty, so an empty result
+  is a named failure rather than an errexit abort inside an unrelated pipeline
+  (`grep -c` printing 0 and exiting 1 made the error name the whole pipeline).
+- **The guard is scoped to the COMBINATION** (an awk range whose end pattern is
+  an interval) in `tests-portability-sweep.bats`, deliberately narrow: the
+  guard's own forbidden fixtures and spec 0052's mawk-behaviour proof legitimately
+  contain non-range intervals, and narrowing the pattern is what keeps the rule
+  free of an exemption list. `portability-guard.bats` excludes `tests/` by design,
+  so this class can only be caught by the sweep.
+
 ### bats authoring: derived paths in `setup()`, and assert on a field, not on `$output`
 
 Introduced by spec 0052, which shipped both halves as defects before catching them.
@@ -642,6 +815,31 @@ Introduced by spec 0052, which shipped both halves as defects before catching th
   passes or fails for a reason unrelated to the assertion, which is the property
   §"Prove every negative assertion bites" exists to deny — the same family, one layer
   down, in the harness rather than the predicate.
+
+#### A shared test stub lives in `tests/hooks/stubs/<name>.sh`, never in a heredoc
+
+Introduced by spec 0055, which extracted a 61-line stub `node` from a heredoc in
+one `.bats` file after three rows needed it.
+
+- **Why a file.** A heredoc in one `.bats` file is reachable from exactly one
+  `.bats` file, so the second caller copies it and the two drift — the same
+  drift class as a contract stated in two markdown files. Verify the extraction
+  is byte-identical to the heredoc it replaces before trusting it.
+- **`stubs/`, not `fixtures/`.** `tests-portability-sweep.bats` exempts
+  `fixtures/` as inert data, and a stub is **executed**, so a GNU-only form
+  inside one placed under `fixtures/` would be invisible. Keep it POSIX and
+  check it parses under `sh -n`, `bash -n` **and** `zsh -n`.
+- **Plant it with `rm -f` then `cp`, never a symlink.** A test harness may
+  already have left a symlink at that path pointing into the **working tree**,
+  so copying through it overwrites a tracked file; and a copy means a row that
+  chmods or truncates its own stub cannot damage the shared one.
+- **Guard the extraction with a PREMISE row, because the dangerous direction is
+  silent.** If a later "two nearly identical stubs" cleanup repointed the
+  constant at the simpler stub, every row would still pass while testing
+  nothing. Assert existence, the `+x` bit, path distinctness — and then the
+  property **behaviourally** (a job written under one `--cwd` is refused under
+  another *and still answered under the first*), since a byte comparison would
+  pass on two different stubs that are both wrong.
 
 ### A byte-exactness contract measures a FILE, never a command substitution
 
@@ -944,8 +1142,24 @@ field it has resolved to the plugins *parent* directory (spec 0030), breaking ev
   (`os.Executable()` → `EvalSymlinks` → ascend to the manifest-identity-valid
   ancestor), with precedence `SPECCRAFT_PLUGIN_ROOT` → validated
   `CLAUDE_PLUGIN_ROOT` → self-derivation.
-- **Hooks are exempt.** Scripts under `hooks/` DO reliably receive
-  `CLAUDE_PLUGIN_ROOT` and may keep using it.
+- **Hooks are exempt from RESOLVING it, not from QUOTING it (spec 0055).**
+  Scripts under `hooks/` DO reliably receive `CLAUDE_PLUGIN_ROOT` and may keep
+  using it. But the **registration** in `hooks/hooks.json` must quote the
+  placeholder or use the exec form: all five entries shipped as bare
+  `"${CLAUDE_PLUGIN_ROOT}/hooks/<name>.sh"`, which word-splits when the
+  expanded path contains a space — and the plugin installs under `$HOME`, so a
+  macOS home directory containing a space breaks **every hook in the plugin**.
+  Pin it **per entry**, not as "the file mentions a quote somewhere", and add a
+  row that **executes** the hooks from a path containing a space, which is the
+  actual failure and the only thing a quoting grep cannot establish.
+- **Run `claude plugin validate` — it found this, and it had never been run
+  here.** A hermetic check that exists, applies, and is never invoked is worth
+  less than no check at all, because its absence reads as coverage. **Its exit
+  status is not the oracle:** it exits 0 whether or not it warns, so a row
+  branching on `$status` is inert. Grep its OUTPUT. Measured baseline was
+  exactly 5 unquoted-placeholder warnings; after the fix, zero mentions of
+  `unquoted`, `quote` or `CLAUDE_PLUGIN_ROOT`, with three unrelated
+  pre-existing warnings untouched.
 - **Pinned by** an exact-form grep guard in the owning spec's `verify.sh`
   (`specs/0030-.../verify.sh`: the forbidden
   `\$\{?CLAUDE_PLUGIN_ROOT\}?/(bin|commands|templates)` pattern must be absent from
@@ -953,6 +1167,15 @@ field it has resolved to the plugins *parent* directory (spec 0030), breaking ev
   plugin-root)"` idiom present). The §Runtime sourcing entry above is the
   `.lib.sh`-sourcing instance of this rule; this convention generalizes it to
   `templates/` paths and bare-binary calls.
+
+- **Anchor an insertion ABOVE a function's doc comment, never on its `(){` line
+  (spec 0055, made this mistake twice, two review rounds apart).** A shell
+  function's doc comment sits in the lines *above* its definition, so inserting
+  new helpers at the `(){` anchor lands them **between the comment and the
+  function it documents** — the comment now describes the wrong thing and the
+  function has none. It compiles fine and reads plausibly, so nothing catches
+  it but a reader. Anchor above the whole comment block, or on the preceding
+  function's closing `}`.
 
 ### Grep-assertion oracle for doc-only specs
 
@@ -1009,6 +1232,22 @@ And the fixture lesson that let this ship: **BSD tools do not uniformly reject `
 ### A job that cannot START is worse than one that is green for the wrong reason
 
 Introduced by spec 0050. Spec 0049 AC10 added a runtime assertion so a GNU-shimmed macOS runner could not pass vacuously. The assertion itself then failed on a legitimate runner, and because it runs *before* bats, the suite produced **no signal in either direction** for every run of its existence — while the job's red status was read as "the macOS work is still in progress". When a precondition assertion guards a suite, its false-positive cost is the entire suite, so it must be pinned against the real environment's actual output, not against an assumption about it.
+
+
+- **Do not pin a runner label when the job's purpose is not tied to the label's
+  version.** `runs-on: macos-14` was retired; both macOS jobs then **cancelled in
+  under a second with no runner and zero steps**, twice. The jobs exist for BSD
+  userland and darwin/arm64 Go, neither tied to a macOS version, so the pin
+  bought reproducibility we do not need and cost a silent outage every retirement
+  cycle. Now `macos-latest`, with the reason in a comment beside it.
+- **A `cancelled` job with no steps means a dead label — read the check-run
+  annotation.** The only visible diagnosis was
+  `The configuration 'macos-14-arm64-us-default' is not supported`, on the
+  check-run and **not** on the job, which said only `cancelled` — and that reads
+  like a human cancelled the run.
+- **CI firing only on push/PR to `main` is how this stayed invisible for ~8
+  weeks** (last macOS green 2026-09-30), and how 41 commits of a spec branch ran
+  no CI at all.
 
 ### Release automation jobs are cheap-hermetic (`auto-tag`, `release.yml` self-verify)
 
@@ -1073,7 +1312,23 @@ reserves-specs: ["0006"]
 
 - **Purpose.** Reserving spec IDs for follow-up work referenced by acceptance criteria in the reserving spec. Spec 0005 is the first concrete use — its workspace-detection error names spec `0006` (Cargo workspace support) by id, so the assertion stays meaningful even before `0006` exists on disk.
 - **Shape.** A YAML list of zero-padded four-digit ID strings (e.g. `["0006"]`, `["0006", "0007"]`). Optional; absent on most specs.
-- **Allocation rule.** `/speccraft:spec:new` should skip reserved IDs when computing the next available ID. Enforcement in the tool is **advisory** for now — current `/speccraft:spec:new` does not implement reservation-aware allocation. Tooling implementation is deferred to a follow-up spec; this convention entry exists so reviewers and authors can apply the rule manually until enforcement lands.
+- **Allocation rule — IMPLEMENTED since spec 0055, no longer advisory.**
+  `spec_new_next_id <repo-root>` (`commands/spec/new.lib.sh`) is the sanctioned
+  allocator: it scans `specs/` **and** `specs/.archive/` **and** every spec's
+  `reserves-specs:` frontmatter, returning the lowest four-digit id above the
+  highest existing id and not reserved. `commands/spec/new.md` step 4 calls it
+  (the lib `source` moved ahead of allocation, since it used to sit in step 5
+  while step 4 allocated). The pre-0055 `ls specs/` instruction is
+  archive-blind and is asserted absent: because consolidation moves closed
+  specs to `specs/.archive/` (spec 0025), that scan saw a maximum of `0046`
+  while `0047`–`0054` sat archived, and the next `/speccraft:spec:new` would
+  have allocated a **colliding** id. Negatives pinned by running them: an
+  allocator that scans only `specs/` returns a colliding id on an archived
+  fixture, and one that ignores `reserves-specs` returns the reserved id. A
+  standing uniqueness row collects every `NNNN` prefix across both trees and
+  fails on any duplicate, naming them — the backstop for a manually created or
+  merge-introduced collision, and for damage the archive-blind allocator may
+  already have done.
 - **Lifecycle.** The reservation entry is removed from the reserving spec's frontmatter when the reserved spec is filed (its `spec.md` appears under `specs/`). Removal happens during `/speccraft:spec:close` of the reserving spec or as part of the follow-up's first commit, whichever is sooner.
 - **Consistency.** A reserved ID has no `spec.md` on disk and must not be flagged by drift or consistency checks as missing.
 - **Lower-bound rule.** A spec may not reserve an ID lower than its own.
@@ -1082,6 +1337,51 @@ reserves-specs: ["0006"]
 
 - Spec IDs are zero-padded four-digit (`0001`, `0002`, …) and never reused.
 - Closed specs (`status: closed`) are immutable. Corrections go in a follow-up spec.
+
+### A feature behind an optional argument needs a test that the SHIPPED CALLERS pass it
+
+Introduced by spec 0054, round 8, where **ACs 23/23a shipped dead**. The vendor
+record (`mode`/`model`/`vendor` per verdict, `single_vendor_approval` per round)
+switched on only when a 5th and 6th argument were passed to
+`review_finalize_round`, and **not one of the nine call sites passed them**. The
+helper was tested, correct, and never invoked in the mode that mattered. Both
+cross-model reviewers found it independently; the local suite could not, because
+every test called the helper directly.
+
+- **Why this repo is especially exposed.** Defaulted parameters are the
+  deliberate technique for extending a surface whose test suite is a **regression
+  floor** that must stay byte-unedited — spec 0054's plan decisions 3 and 4
+  (`review_compose_payload --label`, `review_finalize_round <kind>`) exist for
+  exactly that reason. So the pattern that protects the floor is the same pattern
+  that hides a dead feature.
+- **The rule.** When a capability is reachable only by passing a new optional
+  argument, add an assertion over the **call sites** — grep the shipped commands
+  and runbook for the call shape — not only a unit test of the helper. Spec 0049's
+  lesson in a different costume: a lib feature no command invokes is not shipped.
+  Compare `review-code.md` step 5, which had to be given the `code` kind
+  explicitly for the same reason.
+
+### A remediation phase gets its own review round
+
+Introduced by spec 0054, which has the cleanest evidence this repo has produced:
+**round 9 reviewed round 8's fixes and found eleven more defects, six of them
+newly introduced by those fixes.** The same shape appeared in the spec review —
+three findings across rounds 5–6 were introduced by the immediately preceding
+revision, not pre-existing.
+
+- **The rule.** A remediation commit is a diff like any other and gets reviewed
+  like one. Never close on the round that produced the fixes, and never treat a
+  remediation phase as exempt because it is "just applying findings".
+- **Why the regressions cluster there.** Remediation edits are made under the
+  belief that the design is settled, so they are made at the seams, quickly, and
+  often in several helpers at once — which is exactly where round 8's eleven
+  SEAM defects and round 9's six regressions lived. The T65 cleanup gate placed
+  inside `review_round_cleanup` (which the **sweep** also calls) broke
+  lease-based reclamation entirely, silently, because the sweep's `|| true`
+  swallowed the refusal.
+- **Corollary already in use here:** record which findings are deliberately NOT
+  changed, with the argument, in `plan.md` — two of round 9's were, and both were
+  then overruled by the operator on better reasoning than mine.
 
 ### tasks.md decomposition contract (`contract: done-means-v1`)
 
@@ -1121,6 +1421,37 @@ New plans emit `contract: done-means-v1` in `tasks.md` frontmatter. Under it:
   session failed this way.
 - Only **indentation** makes a sub-checkbox — a column-0 id may be dotted
   (`T0.1`, `T0.5.1`), as specs 0001 and 0016 already are.
+- **A predicate asserting an ABSENCE must be anchored to CODE, or inverted into
+  a positive count (spec 0055, hit three times in one spec).** A whole-file
+  phrase grep can never reach zero, because the phrase survives in the **comment
+  explaining why the technique was abandoned** — a `for entry in` absence check
+  matched the comment describing the old loop, and a `chmod 0500` count matched
+  the note saying the injection no longer uses permission bits. Anchor to an
+  executable line (`^[[:space:]]*chmod 0500`), since a comment cannot start with
+  it; better still, count the **positive** constructs the fix introduced (`two
+  \`while IFS= read -r entry\` loops`), which no prose can satisfy. Related
+  authoring rules earned the same way: keep backslashes and nested double quotes
+  out of a `done:` line entirely (spell a quote as `.` in the pattern — a
+  predicate carrying them gets mangled), and remember a predicate runs under
+  **`/bin/sh`**, so `10#$M` is a bash-ism that dash rejects with
+  *"arithmetic expression: expecting EOF"* — do the arithmetic inside the
+  `bash -c` that already sources the lib.
+- **Never pin a LITERAL that the next ordinary use of the feature falsifies
+  (spec 0055).** A predicate and a `@test` name pinning `spec_new_next_id`
+  returning `0056` reds the moment spec 0056 is created — a test that breaks on
+  the next correct use of the thing it tests, and it would report a complete task
+  as `predicate-failed` forever, since the archive sweep keeps running closed
+  specs' predicates. Derive the expectation (`live_max_id + 1`) and assert the
+  **invariant** the arithmetic is a proxy for (strictly above every id the
+  collector finds). The same rule covers a predicate quoting a `@test` title that
+  was later reworded.
+- **`SPECCRAFT_TASKS_VERIFY_TIMEOUT` is a Go DURATION (spec 0055).** A bare
+  `300` is silently unusable and falls back to the 30 s default; spell it
+  `300s`, and `600s`–`900s` for any predicate that shells out to `bats`. Earlier
+  predicates passed with a bare number only because they finish under 30 s, so
+  the bad value never showed — it surfaced as four ticked tasks all reporting
+  `predicate-failed` on timeout alone, which reads exactly like four real
+  regressions.
 - **`[~]` is not a valid marker (spec 0049).** `parseTasksFile` accepts only `[ ]`,
   `[x]`, and `[X]`, so a `[~]` line parses as PROSE and its `done:` line attaches to the
   PREVIOUS task — making that task malformed, which is exit 2 and unbypassable. For a
@@ -1130,6 +1461,24 @@ New plans emit `contract: done-means-v1` in `tasks.md` frontmatter. Under it:
 - **A `done:` predicate is ONE `&&` chain (spec 0049).** A `;` or `|| true` mid-chain
   silently discards every assertion before it, so the predicate reports success for work
   it never checked. See §"Prove every negative assertion bites".
+
+#### A `-ge` floor on a TEST ROW COUNT does not bite when a whole test file is deleted
+
+Introduced by spec 0055, which tightened every such floor at close.
+
+- **Row counts are pinned EXACTLY (`-eq`) against a measured value** — the suite
+  at 1221, `spec-review-round-dir` at 66, `live-codex-smoke` at 11. A `-ge`
+  floor is satisfied by a tree that has lost an entire `.bats` file, which is
+  the precise regression the floor exists to catch.
+- **Pattern-occurrence counts stay `-ge`.** A `grep -c` over a source file
+  asserts "at least one call site exists"; an exact count there reds on any
+  honest refactor and trains the next reader to weaken it.
+- **Measure, then record — never assume.** Cross-check a row count two ways
+  (`bats --count tests/hooks/` and `grep -c '^@test' tests/hooks/*.bats`); a
+  `find`-based count in this repo is off by exactly 2, because it picks up a
+  deliberately excluded forbidden-pattern fixture. State the figure and its
+  derivation in `changelog.md`, because an unexplained change in that number is
+  indistinguishable from accidental drift.
 
 ### A build-tag split ships both halves, always
 
@@ -1156,6 +1505,50 @@ A `grep` inside the spec's own `tasks.md` `done:` predicate is **not** a substit
 predicates execute only during that spec's close, and the archive sweep runs without
 `--run`, so the guarantee evaporates the moment the spec closes. Spec 0047's AC9/AC10
 shipped that way initially and had no durable coverage until `close-gate.bats` landed.
+
+
+- **A runbook executed by a model IS the implementation.** Pin its fenced calls
+  against the real functions: §2 passed a PATH to `review_budget_check`, which
+  takes a byte count, so the shared round's first gate errored for every reviewer
+  in all four commands; §2 composed one `payload.md` while §6 validated
+  `<agent>.payload`, a path nothing wrote. Include a **premise row** proving the
+  function really does reject the wrong argument shape, or the pin is vacuous.
+- **An unset variable in such markdown is not an error — it expands to empty and
+  the step quietly does the wrong thing.** `$OUTCOMES` was appended to for three
+  phases without ever being assigned. Guard it generally: grep every `$VAR` out
+  of the runbook's `bash` fences and require each to be assigned there or
+  declared exempt in the parameter table. That guard reds for the next such
+  variable without anyone thinking to look.
+- **Derive a shared default FROM the other reader.** The runbook defaulted
+  `subagent_type` to `reviewer` while the Go loader and the spec default to
+  `speccraft:reviewer`; the row now derives the expected value from `toml.go`, so
+  the two readers cannot drift again.
+
+### An `agents/`/`skills/`/`commands/` markdown edit is a FULL-SUITE change
+
+Introduced by spec 0055, which broke a spec-0054 doc guard with a two-paragraph
+rewrite and was told so only by the whole suite.
+
+- **The rule.** Editing prose under `agents/`, `skills/` or `commands/` is not a
+  docs change. Run the full bats suite, not the files your spec owns. Another
+  spec's rows may assert that file's prose — its wording, and its **line
+  window**.
+- **The instance.** `review-subagent-agent.bats:304` requires
+  `cross-reviewer.md`'s first **six** prose lines to name the per-document
+  `reviewer` as its own word, which is how spec 0054 keeps two agent definitions
+  from collapsing into each other. Repointing the opening at the staged
+  candidate pushed that contrast to line 22 — outside the window — and the
+  surviving `multiple reviewers` does not match `reviewer\b`. The fix states the
+  contrast first and the new mechanism second, so both contracts hold.
+- **Corollary, and the shape of every such fix in spec 0055.** A contract stated
+  in prose in **two** markdown files will drift and then disagree: the
+  dispatch-outcome token lived in the runbook's consuming gate and only one of
+  four command bodies, so three commands kept the defect; the synthesizer agent
+  was still told to write `review.md` itself after the commands had moved to
+  staging; a stub body lived in one `.bats` heredoc, reachable from exactly one
+  file. **Make it one callable thing with executable rows** — a lib function both
+  markdown files call (`review_record_dispatch_outcome`), or a file on disk — and
+  the drift becomes structurally unrepeatable rather than fixed once.
 
 ### Mid-implementation amendment
 
@@ -1344,6 +1737,32 @@ explicit negative changes behavior.
   registry in the drift report is filed as the durable follow-up. Rewriting the user's
   file is not on the list.
 
+
+- **Opt-out is right for a capability flag and wrong for `enabled` on a reviewer
+  whose dispatch can fail the round.** An absent `enabled` means true, which is
+  exactly how three `cli` entries came to be enabled in the shipped template:
+  nobody ever wrote one. On a host without those binaries each dispatch fails,
+  `responses_complete` is false, and **no `review.md` is written at all — even if
+  another reviewer approved.**
+- **The rule:** the shipped template enables only entries that need nothing
+  installed, and disables the rest **explicitly**, with the reason written beside
+  them — without the reason the next reader re-enables them to be helpful and
+  reintroduces an inert round on every bare host. Existing host registries are
+  **not migrated**; they own their copy, and the named per-agent failure is the
+  nudge.
+
+### (Optional, lowest confidence) C8 — one word, two namespaces
+
+`aux-delegator` took a `mode` parameter meaning the kind of task while the
+registry's `mode` means how an agent is reached; passing one where the other
+belonged was a live defect in `/speccraft:spec:review`. When a new key reuses an
+existing parameter's name, **rename the older one at the boundary**
+(`mode` → `task_mode`), state the distinction where both appear, and update the
+golden that pins the doc. Proposed only because it cost a real defect; it may be
+too situational to be worth a section.
+
+---
+
 ## External-tool boundaries
 
 Introduced by spec 0011.
@@ -1358,6 +1777,16 @@ Concretely:
 - **Speccraft owns what speccraft writes.** Spec lifecycle, TDD gate, `state.json`, project memory under `.speccraft/`, and the templates copied into host repos are speccraft's authority. Anything else (code-intel routing, formatting rules, language-server invocation, test-runner selection beyond what `speccraft-guard` requires) is the host environment's authority.
 
 Rationale: the alternative is silent drift. The external tool's own guidance evolves on its own release cadence; speccraft's stale copy then conflicts with the live rule, and the model wastes attention resolving the conflict. The 2026-06-09 cgc + global CLAUDE.md collision that triggered spec 0011 is the concrete instance.
+
+### A user-configured review adapter is not routing (spec 0054)
+
+Spec 0054 adds two reviewer dispatch modes that reach external installs: `codex-plugin` (the Codex plugin's companion) and `subagent` (the orchestrating session's own Agent tool). Documenting them is **not** a violation of the rule above, and the distinction is worth stating because the next reader will otherwise apply the rule and delete the documentation.
+
+- **The entry is the user's.** A `mode` in `.speccraft/agents.toml` is a line the user wrote, or accepted from the shipped template and left in place. Honouring it is speccraft executing a configured choice, not speccraft deciding which tool the model should reach for. The rule above governs *unconditional routing prose*; a registry lookup is the opposite — it has no opinion until the user supplies one.
+- **Mechanism, not preference.** `skills/aux-agents/SKILL.md` and `templates/speccraft/agents.toml` may document what each adapter invokes, what it guarantees, and what to run when it is unavailable (`/codex:setup`). They may not say which to pick. The phrase rule above applies unchanged and is enforced mechanically: `tests/hooks/review-dispatch-docs.bats` greps both files for recommending phrasing and fails on it, with a premise row proving the pattern bites.
+- **Every reviewer is refusable.** Each adapter reports a named failure the round records — `failed codex-plugin-unavailable <reason>`, `failed subagent-launch <reason>` — and the round finalizes around it. So an adapter whose tool is absent costs a named non-verdict, never a wrong answer. That is what makes documenting the mechanism safe: the documentation cannot create a dependency the round does not already handle.
+
+What is still forbidden: telling the model to use one reviewer over another, ordering them, or describing either adapter as the better choice. The shipped template enables one of each vendor and explains the vendor trade-off; it does not rank them.
 
 ### Review snapshot + diff-focused re-review (spec 0035)
 
